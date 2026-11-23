@@ -1,0 +1,55 @@
+import test from std/test
+
+test "scalars round-trip" {
+    let mut w = Writer.new()
+    w.u8(7)
+    w.bool(true)
+    w.u32(4000000000)
+    w.i64(-5)
+    w.usize(123456)
+    let mut r = Reader.new(w.finish())
+    test.expectEq(r.u8()?, 7)?
+    test.expectEq(r.bool()?, true)?
+    test.expectEq(r.u32()?, 4000000000)?
+    test.expectEq(r.i64()?, -5)?
+    test.expectEq(r.usize()?, 123456)?
+    test.expectEq(r.remaining(), 0)?
+}
+
+test "strings and bytes round-trip" {
+    let mut w = Writer.new()
+    w.string("Hello Enclave.")
+    w.bytes("raw".toBytes())
+    let mut r = Reader.new(w.finish())
+    test.expectEq(r.string()?, "Hello Enclave.")?
+    let raw = r.bytes()?
+    test.expectEq(raw.len(), 3)?
+    r.finish()?
+}
+
+test "truncated input is an InvalidInput fault" {
+    let mut w = Writer.new()
+    w.u32(1)
+    let mut r = Reader.new(w.finish())
+    let got = r.i64()
+    let ok = match got {
+        Ok(_) -> false
+        Err(f) -> match f {
+            InvalidInput(_) -> true
+            _ -> false
+        }
+    }
+    test.expectEq(ok, true)?
+}
+
+test "trailing bytes are rejected by finish" {
+    let mut w = Writer.new()
+    w.u8(1)
+    let mut r = Reader.new(w.finish())
+    let got = r.finish()
+    let rejected = match got {
+        Ok(_) -> false
+        Err(_) -> true
+    }
+    test.expectEq(rejected, true)?
+}

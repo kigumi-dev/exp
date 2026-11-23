@@ -1,0 +1,43 @@
+import test from std/test
+
+test "a size with a zero dimension is a failure, not 80x24" {
+    test.expectEq(sizeFromCells(0, 0) is Err(_), true)?
+    test.expectEq(sizeFromCells(120, 0) is Err(_), true)?
+    test.expectEq(sizeFromCells(0, 40) is Err(_), true)?
+    test.expectEq(sizeFromCells(-1, 24) is Err(_), true)?
+}
+
+test "a real 80x24 is a success, distinct from a failure" {
+    test.expectEq(sizeFromCells(80, 24) is Ok(_), true)?
+}
+
+test "a real size passes through unchanged" {
+    let s = sizeFromCells(120, 40)?
+    test.expectEq(s.cols, 120)?
+    test.expectEq(s.rows, 40)?
+}
+
+test "size falls back to 80x24 only when the size could not be read" {
+    let fell = sizeOrDefault(sizeFromCells(0, 0))
+    test.expectEq(fell.cols, 80)?
+    test.expectEq(fell.rows, 24)?
+    let real = sizeOrDefault(sizeFromCells(200, 50))
+    test.expectEq(real.cols, 200)?
+    test.expectEq(real.rows, 50)?
+}
+
+test "each refusal from the native hook has its own message" {
+    test.expectEq(enterFailure(enterStdinNotTty, "").message(), "stdin is not a terminal")?
+    test.expectEq(enterFailure(enterStdoutNotTty, "").message(), "stdout is not a terminal")?
+    test.expectEq(enterFailure(enterBusy, "").message(), "the terminal is already in raw mode")?
+    test.expectEq(enterFailure(enterNotApplied, "").message(), "the terminal did not accept raw mode")?
+}
+
+test "system failures carry the errno text" {
+    test.expectEq(enterFailure(enterGetAttr, "Bad file descriptor").message(), "tcgetattr failed: Bad file descriptor")?
+    test.expectEq(enterFailure(enterSetAttr, "Interrupted system call").message(), "tcsetattr failed: Interrupted system call")?
+}
+
+test "an unknown code is reported, not mistaken for success" {
+    test.expectEq(enterFailure(99, "").message(), "raw mode failed with code 99")?
+}

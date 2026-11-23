@@ -1,0 +1,8 @@
+#!/usr/bin/env kigumi
+
+import hello from hellosgx/bridge
+import hostcalls from hellosgx/hostcalls
+
+let e = hello.Enclave.create(hostcalls.HostCtx { files: host.files() })?
+let value = e.test("Hello Enclave.")?
+print "Returned integer from ECALL is: ${value}"

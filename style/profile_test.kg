@@ -1,0 +1,26 @@
+import test from std/test
+
+test "NO_COLOR beats everything else" {
+    test.expectEq(profileFor("1", "truecolor", "xterm-256color") is Profile.NoColor, true)?
+}
+
+test "an empty NO_COLOR is the same as an unset one" {
+    test.expectEq(profileFor("", "truecolor", "xterm") is Profile.TrueColor, true)?
+}
+
+test "no TERM, or a dumb one, means no colour" {
+    test.expectEq(profileFor("", "", "") is Profile.NoColor, true)?
+    test.expectEq(profileFor("", "truecolor", "dumb") is Profile.NoColor, true)?
+}
+
+test "COLORTERM beats a 256-colour TERM" {
+    test.expectEq(profileFor("", "24bit", "xterm-256color") is Profile.TrueColor, true)?
+}
+
+test "256color anywhere in TERM is enough" {
+    test.expectEq(profileFor("", "", "screen-256color") is Profile.Indexed256, true)?
+}
+
+test "a terminal that says nothing gets the 16 basics" {
+    test.expectEq(profileFor("", "", "xterm") is Profile.Basic16, true)?
+}

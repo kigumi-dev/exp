@@ -1,0 +1,194 @@
+import ffi from std/ffi
+import io from std/io
+import os from std/os
+
+/// The terminal's size in character cells.
+pub type Size = {
+    pub cols Int
+    pub rows Int
+}
+
+/// Why a terminal operation failed.
+pub type Failure = {
+    pub text String
+}
+
+pub fn Failure.message(self) -> String {
+    self.text
+}
+
+/// `struct winsize`.
+type WinSize layout(C) = {
+    mut row u16
+    mut col u16
+    mut xpix u16
+    mut ypix u16
+}
+
+extern(C) {
+    fn isatty(fd: i32) -> i32
+    fn kg_term_enter() -> i32
+    fn kg_term_leave() -> i32
+    fn kg_term_winsize(fd: i32, ws: *mut WinSize) -> i32
+}
+
+const stdinFd: i32 = 0
+const stdoutFd: i32 = 1
+
+const enterOk: i32 = 0
+const enterStdinNotTty: i32 = 1
+const enterStdoutNotTty: i32 = 2
+const enterBusy: i32 = 3
+const enterGetAttr: i32 = 4
+const enterSetAttr: i32 = 5
+const enterNotApplied: i32 = 6
+
+/// A terminal in raw mode on stdin, with stdout as the screen it draws on.
+/// `read` takes stdin and `write` and `size` take stdout, so `open` requires
+/// both to be terminals.
+///
+/// Dropping the handle restores the saved settings. The native hook restores
+/// them as well when the process leaves through `exit` (which is how a panic
+/// ends) or dies of SIGHUP, SIGTERM, SIGQUIT, SIGINT, SIGABRT, SIGSEGV, SIGBUS,
+/// SIGILL or SIGFPE. SIGKILL, `_exit`, and a signal the program handles or
+/// ignores itself are not covered. One handle can be open at a time.
+pub type Terminal = resource {
+    active Bool
+}
+
+/// Whether stdin and stdout are both terminals, which is what `open` needs.
+pub fn isTerminal() -> Bool {
+    unsafe {
+        isatty(stdinFd) == 1 && isatty(stdoutFd) == 1
+    }
+}
+
+fn enterFailure(code: i32, cause: String) -> Failure {
+    let text = if code == enterStdinNotTty {
+        "stdin is not a terminal"
+    } else if code == enterStdoutNotTty {
+        "stdout is not a terminal"
+    } else if code == enterBusy {
+        "the terminal is already in raw mode"
+    } else if code == enterGetAttr {
+        "tcgetattr failed: ${cause}"
+    } else if code == enterSetAttr {
+        "tcsetattr failed: ${cause}"
+    } else if code == enterNotApplied {
+        "the terminal did not accept raw mode"
+    } else {
+        "raw mode failed with code ${code}"
+    }
+    Failure { text: text }
+}
+
+/// Puts stdin into raw mode and returns the handle that restores it.
+/// Fails when stdin or stdout is not a terminal, when a handle is already
+/// open, or when the terminal does not accept raw mode.
+pub fn open() -> Terminal! {
+    let code = unsafe {
+        kg_term_enter()
+    }
+    if code != enterOk {
+        fail enterFailure(code, ffi.lastError().message())
+    }
+    Ok(Terminal { active: true })
+}
+
+/// Leaves raw mode while keeping the handle, for handing the terminal to a
+/// child program that expects a normal one. `raw()` takes it back.
+///
+/// Nothing is written: whoever is drawing decides what to do about the alt
+/// screen. A handle that is already cooked, or that was never raw, is left
+/// alone.
+pub fn cooked() -> Void! {
+    let rc = unsafe {
+        kg_term_leave()
+    }
+    if rc != 0 {
+        fail Failure { text: "leaving raw mode failed: ${ffi.lastError().message()}" }
+    }
+}
+
+/// Puts the terminal back into raw mode after `cooked()`. Fails for the same
+/// reasons `open()` does, except that a handle being open is expected here.
+pub fn raw() -> Void! {
+    let code = unsafe {
+        kg_term_enter()
+    }
+    if code != enterOk && code != enterBusy {
+        fail enterFailure(code, ffi.lastError().message())
+    }
+}
+
+/// Restores the saved terminal settings.
+pub fn Terminal.drop(move self) {
+    if self.active {
+        _ = unsafe {
+            kg_term_leave()
+        }
+    }
+}
+
+fn sizeFromCells(cols: Int, rows: Int) -> Size! {
+    if cols <= 0 || rows <= 0 {
+        fail Failure { text: "the terminal reports a size of ${cols}x${rows}" }
+    }
+    Size {
+        cols: cols
+        rows: rows
+    }
+}
+
+fn sizeOrDefault(r: Size!) -> Size {
+    match r {
+        Ok(s) -> s
+        Err(_) -> Size {
+            cols: 80
+            rows: 24
+        }
+    }
+}
+
+/// The terminal's size, read from stdout, the descriptor `write` draws on.
+/// Fails when stdout is not a terminal or reports no size.
+pub fn sizeChecked() -> Size! {
+    let cell = ffi.CValue.new[WinSize](WinSize {
+        row: 0
+        col: 0
+        xpix: 0
+        ypix: 0
+    })
+    let rc = unsafe {
+        kg_term_winsize(stdoutFd, cell.ptr())
+    }
+    if rc != 0 {
+        fail Failure { text: "reading the terminal size failed: ${ffi.lastError().message()}" }
+    }
+    let got = cell.get()
+    sizeFromCells(got.col.toInt(), got.row.toInt())
+}
+
+/// Like `sizeChecked`, but 80x24 when the size cannot be read. That default is
+/// also a real terminal size, so use `sizeChecked` where the difference matters.
+pub fn size() -> Size {
+    sizeOrDefault(sizeChecked())
+}
+
+/// The size, for callers that already hold the handle.
+pub fn Terminal.size(self) -> Size {
+    size()
+}
+
+/// Writes text to the terminal with no newline and no buffering.
+/// Loops on a short write, which `Stdout.write` is allowed to return.
+pub fn write(host: os.Host, s: String) -> Void! {
+    let mut out = host.stdout()
+    io.writeAll(&mut out, s.toBytes())
+}
+
+/// Waits up to timeoutMs for input and returns whatever arrived; empty when
+/// the wait timed out.
+pub fn read(host: os.Host, timeoutMs: Int) -> Bytes! {
+    host.stdin().readSome(timeoutMs)
+}

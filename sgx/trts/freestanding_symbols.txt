@@ -1,0 +1,7 @@
+# Symbols a linked enclave may still need from outside the Kigumi archive.
+# The archive carries its own libc (mod.kg's `Source { c: "trts/libc" }`) and the entry
+# stub, so anything else appearing here means the Kigumi runtime started calling a
+# libc function trts does not implement (2026-09-22: `close`).
+__enclave_base
+__rela_dyn_start
+__rela_dyn_end

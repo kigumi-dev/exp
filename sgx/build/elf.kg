@@ -1,0 +1,125 @@
+import bytes from github.com/kigumi-dev/exp/sgx/bytes
+
+/// The parts of a static-pie ELF64 that become enclave pages.
+pub type Segment = {
+    pub vaddr usize
+    pub memSize usize
+    pub flags Int
+    pub data Bytes
+}
+
+pub type Elf = {
+    pub entry usize
+    pub segments Array[Segment]
+    pub relocations Int
+}
+
+const ptLoad: Int = 1
+const ptDynamic: Int = 2
+const ptInterp: Int = 3
+const ptTls: Int = 7
+const shtRela: Int = 4
+const relX8664Relative: Int = 8
+
+fn usizeValue(v: u64?) -> Result[usize, Failure] {
+    let n = v || fail failure("a 64-bit field is missing")
+    let i = n.toInt() || fail failure("a 64-bit field does not fit Int")
+    i.toUsize() || fail failure("a 64-bit field does not fit usize")
+}
+
+pub fn parse(data: Bytes) -> Result[Elf, Failure] {
+    if data.len() < 64 || bytes.le(data, 0, 4) != 0x464C457F {
+        fail failure("not an ELF file")
+    }
+    if (data.get(4) || 0) != 2 || (data.get(5) || 0) != 1 || bytes.le(data, 18, 2) != 62 {
+        fail failure("not a little-endian ELF64 for x86-64")
+    }
+    let entry = usizeValue(bytes.leU64(data, 24, 8))?
+    let phoff = usizeValue(bytes.leU64(data, 32, 8))?
+    let shoff = usizeValue(bytes.leU64(data, 40, 8))?
+    let phentsize = bytes.le(data, 54, 2).toUsize() || 0
+    let phnum = bytes.le(data, 56, 2).toUsize() || 0
+    let shentsize = bytes.le(data, 58, 2).toUsize() || 0
+    let shnum = bytes.le(data, 60, 2).toUsize() || 0
+    let mut segments: Array[Segment] = Array.empty()
+    let mut i: usize = 0
+    for i < phnum {
+        let ph = phoff + i * phentsize
+        let ty = bytes.le(data, ph, 4)
+        if ty == ptInterp {
+            fail failure("PT_INTERP present; link with -static-pie -nostdlib")
+        }
+        if ty == ptTls {
+            fail failure("PT_TLS present; the enclave runtime has no ELF TLS")
+        }
+        if ty == ptLoad {
+            let flags = bytes.le(data, ph + 4, 4)
+            let offset = usizeValue(bytes.leU64(data, ph + 8, 8))?
+            let vaddr = usizeValue(bytes.leU64(data, ph + 16, 8))?
+            let filesz = usizeValue(bytes.leU64(data, ph + 32, 8))?
+            let memsz = usizeValue(bytes.leU64(data, ph + 40, 8))?
+            if offset > data.len() || filesz > data.len() - offset {
+                fail failure("PT_LOAD points outside the file")
+            }
+            segments.push(Segment {
+                vaddr: vaddr
+                memSize: memsz
+                flags: flags
+                data: slice(data, offset, filesz)
+            })
+        }
+        i = i + 1
+    }
+    if segments.len() == 0 {
+        fail failure("no PT_LOAD segment")
+    }
+    let relocations = checkRelocations(data, shoff, shentsize, shnum)?
+    Elf {
+        entry: entry
+        segments: segments
+        relocations: relocations
+    }
+}
+
+fn checkRelocations(data: Bytes, shoff: usize, shentsize: usize, shnum: usize) -> Result[Int, Failure] {
+    let mut count = 0
+    let mut i: usize = 0
+    for i < shnum {
+        let sh = shoff + i * shentsize
+        if bytes.le(data, sh + 4, 4) == shtRela {
+            let offset = usizeValue(bytes.leU64(data, sh + 24, 8))?
+            let size = usizeValue(bytes.leU64(data, sh + 32, 8))?
+            let mut r: usize = 0
+            for r < size {
+                let info = (bytes.leU64(data, offset + r + 8, 8) || fail failure("relocation info is missing")).toInt() || fail failure("relocation info does not fit Int")
+                if (info & 0xFFFFFFFF) != relX8664Relative {
+                    fail failure("relocation type ${info & 0xFFFFFFFF} is not R_X86_64_RELATIVE; only self-relocation of RELATIVE entries is supported")
+                }
+                count = count + 1
+                r = r + 24
+            }
+        }
+        i = i + 1
+    }
+    count
+}
+
+/// SECINFO permission bits for an ELF segment flag word (PF_X = 1, PF_W = 2, PF_R = 4).
+pub pure fn secinfoFlags(pf: Int) -> Int {
+    let r = if (pf & 4) != 0 {
+        1
+    } else {
+        0
+    }
+    let w = if (pf & 2) != 0 {
+        2
+    } else {
+        0
+    }
+    let x = if (pf & 1) != 0 {
+        4
+    } else {
+        0
+    }
+    r | w | x
+}

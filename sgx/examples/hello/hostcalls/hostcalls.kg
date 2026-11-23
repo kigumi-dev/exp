@@ -1,0 +1,18 @@
+import fs from std/fs
+import sgx from github.com/kigumi-dev/exp/sgx/attr
+
+/// Capabilities the host lends to ocalls.
+@sgx.hostContext
+pub type HostCtx = {
+    pub files fs.Files
+}
+
+/// Prints one line for the enclave through the host's stdout.
+@sgx.ocall
+pub fn printLine(ctx: &HostCtx, text: String) {
+    let path = fs.Path.fromString("/dev/stdout") || return
+    let mut file = ctx.files.append(path) || return
+    // Why not `io.writeAll`: it takes the writer by value, so the file could not be closed after.
+    _ = file.write("Output from OCALL: ${text}\n".toBytes())
+    _ = file.close()
+}

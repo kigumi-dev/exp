@@ -1,0 +1,89 @@
+import hex from std/encoding/hex
+import test from std/test
+import aes from github.com/kigumi-dev/exp/crypto/aes
+
+test "NIST GCM case 1: empty plaintext and aad" {
+    let key = aes.expand(hex.decode("00000000000000000000000000000000")?)?
+    let nonce = hex.decode("000000000000000000000000")?
+    let sealed = seal(&key, nonce, "".toBytes(), "".toBytes())?
+    test.expectEq(hex.encode(sealed), "58e2fccefa7e3061367f1d57a4e7455a")?
+}
+
+test "NIST GCM case 2" {
+    let key = aes.expand(hex.decode("00000000000000000000000000000000")?)?
+    let nonce = hex.decode("000000000000000000000000")?
+    let pt = hex.decode("00000000000000000000000000000000")?
+    let sealed = seal(&key, nonce, pt, "".toBytes())?
+    test.expectEq(hex.encode(sealed), "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf")?
+}
+
+test "NIST GCM case 3" {
+    let key = aes.expand(hex.decode("feffe9928665731c6d6a8f9467308308")?)?
+    let nonce = hex.decode("cafebabefacedbaddecaf888")?
+    let pt = hex.decode("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")?
+    let sealed = seal(&key, nonce, pt, "".toBytes())?
+    test.expectEq(hex.encode(sealed), "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091473f59854d5c2af327cd64a62cf35abd2ba6fab4")?
+}
+
+test "NIST GCM case 4 with aad" {
+    let key = aes.expand(hex.decode("feffe9928665731c6d6a8f9467308308")?)?
+    let nonce = hex.decode("cafebabefacedbaddecaf888")?
+    let pt = hex.decode("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")?
+    let aad = hex.decode("feedfacedeadbeeffeedfacedeadbeefabaddad2")?
+    let sealed = seal(&key, nonce, pt, aad)?
+    test.expectEq(hex.encode(sealed), "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47")?
+}
+
+test "round trip open recovers plaintext" {
+    let key = aes.expand(hex.decode("feffe9928665731c6d6a8f9467308308")?)?
+    let nonce = hex.decode("cafebabefacedbaddecaf888")?
+    let pt = hex.decode("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72")?
+    let aad = hex.decode("feedfacedeadbeeffeedfacedeadbeefabaddad2")?
+    let sealed = seal(&key, nonce, pt, aad)?
+    let opened = open(&key, nonce, sealed, aad)?
+    test.expectEq(hex.encode(opened), hex.encode(pt))?
+}
+
+test "open fails when the tag is flipped" {
+    let key = aes.expand(hex.decode("00112233445566778899aabbccddeeff")?)?
+    let nonce = hex.decode("000000000000000000000001")?
+    let pt = "hello gcm".toBytes()
+    let sealed = seal(&key, nonce, pt, "".toBytes())?
+    let tampered = flipLastByte(sealed)
+    let failed = match open(&key, nonce, tampered, "".toBytes()) {
+        Ok(_) -> false
+        Err(_) -> true
+    }
+    test.expectEq(failed, true)?
+}
+
+test "round trip with a 256-bit key" {
+    let key = aes.expand(hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?)?
+    let nonce = hex.decode("101112131415161718191a1b")?
+    let pt = "the quick brown fox".toBytes()
+    let aad = "header".toBytes()
+    let sealed = seal(&key, nonce, pt, aad)?
+    let opened = open(&key, nonce, sealed, aad)?
+    test.expectEq(hex.encode(opened), hex.encode(pt))?
+}
+
+fn flipLastByte(data: Bytes) -> Bytes {
+    let mut out: Array[u8] = Array.empty()
+    let n = data.len()
+    let mut i: usize = 0
+    for i < n {
+        if i == n - 1 {
+            out.push(((data.get(i) || 0).toInt() ^ 1).toU8() || 0)
+        } else {
+            out.push(data.get(i) || 0)
+        }
+        i = i + 1
+    }
+    Bytes.fromArray(&out)
+}
+
+test "the GCM message limit is inclusive and one byte over is rejected" {
+    test.expectEq(fitsMessage(0), true)?
+    test.expectEq(fitsMessage(68719476704), true)?
+    test.expectEq(fitsMessage(68719476705), false)?
+}

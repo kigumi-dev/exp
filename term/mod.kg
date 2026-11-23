@@ -1,0 +1,6 @@
+Module {
+    name: "github.com/kigumi-dev/exp/term"
+    kigumi: "0.1"
+}
+
+Source { c: "native" }

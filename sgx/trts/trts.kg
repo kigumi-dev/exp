@@ -1,0 +1,17 @@
+import enclave from github.com/kigumi-dev/exp/sgx/enclave
+
+/// Trusted runtime: the loop that receives calls from the host and the ocall path. Only the
+/// freestanding build has a real implementation; on a hosted target every function panics.
+/// Registers exchanged with the entry stub (rdi, rsi, rdx, r8, r9).
+pub type Regs layout(C) = {
+    pub rdi i64
+    pub rsi i64
+    pub rdx i64
+    pub r8 i64
+    pub r9 i64
+}
+
+/// The enclave's `Runtime`; ocalls go through the entry stub.
+pub fn runtime() -> enclave.Runtime {
+    enclave.Runtime.new(false, (id: Int, msg: Bytes) => ocall(id, msg))
+}

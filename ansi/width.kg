@@ -1,0 +1,197 @@
+import text from std/text
+import uni from github.com/kigumi-dev/exp/unicode
+
+// Terminal strings carry escape sequences that occupy no cells. Measuring and
+// clipping has to skip them, and clipping has to keep them: dropping the reset
+// at the end of a styled run would leak the colour into the rest of the line.
+/// Display width of text, ignoring escape sequences and measuring one
+/// grapheme cluster at a time.
+pub pure fn textWidth(s: &String) -> Int {
+    uni.stringWidth(&visible(s))
+}
+
+/// The text with every escape sequence removed.
+pub pure fn visible(s: &String) -> String {
+    let mut out = text.StringBuilder.new()
+    let mut state = Scan.Plain
+    for c in s.chars() {
+        let before = state
+        state = step(state, c)
+        if before is Plain && state is Plain {
+            out.push(text.fromChar(c))
+        }
+    }
+    out.freeze() || ""
+}
+
+// ECMA-48 5.6: a control string ends at ST (ESC \); xterm also ends an OSC at
+// BEL, but no other string.
+type Scan =
+    | Plain
+    | Esc
+    | EscInter
+    | Csi
+    | Osc
+    | Str
+    | StrEsc
+
+/// Advances the escape-skipping state machine. An ESC inside a sequence
+/// abandons it, as terminals do.
+pure fn step(state: Scan, c: Char) -> Scan {
+    let p = c.toInt()
+    match state {
+        Plain -> if p == 0x1b {
+            Scan.Esc
+        } else {
+            Scan.Plain
+        }
+        Esc -> escape(p)
+        EscInter -> if p == 0x1b {
+            Scan.Esc
+        } else if p >= 0x20 && p <= 0x2f {
+            Scan.EscInter
+        } else {
+            Scan.Plain
+        }
+        Csi -> if p == 0x1b {
+            Scan.Esc
+        } else if p >= 0x40 && p <= 0x7e {
+            Scan.Plain
+        } else {
+            Scan.Csi
+        }
+        Osc -> if p == 0x7 {
+            Scan.Plain
+        } else if p == 0x1b {
+            Scan.StrEsc
+        } else {
+            Scan.Osc
+        }
+        Str -> if p == 0x1b {
+            Scan.StrEsc
+        } else {
+            Scan.Str
+        }
+        StrEsc -> if p == 0x5c {
+            Scan.Plain
+        } else {
+            escape(p)
+        }
+    }
+}
+
+pure fn escape(p: Int) -> Scan {
+    if p == 0x5b {
+        Scan.Csi
+    } else if p == 0x5d {
+        Scan.Osc
+    } else if p == 0x50 || p == 0x58 || p == 0x5e || p == 0x5f {
+        Scan.Str
+    } else if p == 0x1b {
+        Scan.Esc
+    } else if p >= 0x20 && p <= 0x2f {
+        Scan.EscInter
+    } else {
+        Scan.Plain
+    }
+}
+
+/// The longest prefix of s that fits in max cells, clipped at grapheme cluster
+/// boundaries. Escapes past the clip are kept, so a style the input closes is
+/// still closed.
+pub pure fn truncate(s: &String, max: Int) -> String {
+    if max <= 0 {
+        return ""
+    }
+    let mut out = text.StringBuilder.new()
+    // Three views of the cluster being built; only the visible scalars decide
+    // its width.
+    let mut pend = text.StringBuilder.new()
+    let mut pendEsc = text.StringBuilder.new()
+    let mut pendText = text.StringBuilder.new()
+    let mut seq = text.StringBuilder.new()
+    let mut used = 0
+    let mut state = Scan.Plain
+    let mut br = uni.breaker()
+    let mut stop = false
+    for c in s.chars() {
+        let before = state
+        state = step(state, c)
+        if before is Plain && state is Plain {
+            if !stop {
+                let b = br.step(c)
+                br = b.next
+                if b.boundary && !pendText.isEmpty() {
+                    let done = pendText.freeze() || ""
+                    if used + uni.clusterWidth(&done) > max {
+                        stop = true
+                        out.push(pendEsc.freeze() || "")
+                        pendEsc = text.StringBuilder.new()
+                    } else {
+                        out.push(pend.freeze() || "")
+                        used = used + uni.clusterWidth(&done)
+                        pend = text.StringBuilder.new()
+                        pendEsc = text.StringBuilder.new()
+                    }
+                    pendText = text.StringBuilder.new()
+                }
+                if !stop {
+                    pend.push(text.fromChar(c))
+                    pendText.push(text.fromChar(c))
+                }
+            }
+        } else {
+            seq.push(text.fromChar(c))
+            if state is Plain {
+                let e = seq.freeze() || ""
+                seq = text.StringBuilder.new()
+                if stop {
+                    out.push(e)
+                } else {
+                    pend.push(e)
+                    pendEsc.push(e)
+                }
+            }
+        }
+    }
+    if !stop {
+        let done = pendText.freeze() || ""
+        if used + uni.clusterWidth(&done) <= max {
+            out.push(pend.freeze() || "")
+        } else {
+            out.push(pendEsc.freeze() || "")
+        }
+    }
+    out.freeze() || ""
+}
+
+/// Clips to width and pads with spaces on the right.
+pub pure fn padRight(s: &String, to: Int) -> String {
+    let cut = truncate(s, to)
+    let gap = to - textWidth(&cut)
+    if gap <= 0 {
+        return cut
+    }
+    cut.concat(" ".repeat(gap.toUsize() || 0))
+}
+
+/// Clips to width and pads on the left.
+pub pure fn padLeft(s: &String, to: Int) -> String {
+    let cut = truncate(s, to)
+    let gap = to - textWidth(&cut)
+    if gap <= 0 {
+        return cut
+    }
+    " ".repeat(gap.toUsize() || 0).concat(cut)
+}
+
+/// Centres within the width; an odd gap leaves the extra cell on the right.
+pub pure fn center(s: &String, to: Int) -> String {
+    let cut = truncate(s, to)
+    let gap = to - textWidth(&cut)
+    if gap <= 0 {
+        return cut
+    }
+    let left = gap / 2
+    " ".repeat(left.toUsize() || 0).concat(cut).concat(" ".repeat((gap - left).toUsize() || 0))
+}

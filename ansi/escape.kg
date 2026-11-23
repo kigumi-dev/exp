@@ -1,0 +1,88 @@
+import text from std/text
+
+/// Control Sequence Introducer.
+pub const csi: String = "\u{1b}["
+
+/// Switches to the alternate screen buffer.
+pub pure fn enterAltScreen() -> String {
+    "${csi}?1049h"
+}
+
+/// Returns to the primary screen buffer.
+pub pure fn exitAltScreen() -> String {
+    "${csi}?1049l"
+}
+
+/// Hides the cursor.
+pub pure fn hideCursor() -> String {
+    "${csi}?25l"
+}
+
+/// Shows the cursor.
+pub pure fn showCursor() -> String {
+    "${csi}?25h"
+}
+
+/// Turns bracketed paste on.
+pub pure fn enableBracketedPaste() -> String {
+    "${csi}?2004h"
+}
+
+/// Turns bracketed paste off.
+pub pure fn disableBracketedPaste() -> String {
+    "${csi}?2004l"
+}
+
+/// Clears the whole screen without moving the cursor.
+pub pure fn clearScreen() -> String {
+    "${csi}2J"
+}
+
+/// Clears from the cursor to the end of the line.
+pub pure fn clearLine() -> String {
+    "${csi}K"
+}
+
+/// Moves the cursor to a 0-based row and column.
+pub pure fn moveTo(row: Int, col: Int) -> String {
+    "${csi}${row + 1};${col + 1}H"
+}
+
+/// Moves the cursor to the top-left corner.
+pub pure fn home() -> String {
+    "${csi}H"
+}
+
+/// Moves the cursor up n rows; does nothing when n is not positive.
+pub pure fn up(n: Int) -> String {
+    if n <= 0 {
+        return ""
+    }
+    "${csi}${n}A"
+}
+
+/// Moves the cursor down n rows; does nothing when n is not positive.
+pub pure fn down(n: Int) -> String {
+    if n <= 0 {
+        return ""
+    }
+    "${csi}${n}B"
+}
+
+/// Resets every graphic attribute.
+pub pure fn reset() -> String {
+    "${csi}0m"
+}
+
+/// Sets the window title through OSC 2. Control characters in the title are
+/// dropped so it cannot end the sequence early.
+pub pure fn setTitle(title: String) -> String {
+    let mut clean = text.StringBuilder.new()
+    for c in title.chars() {
+        let p = c.toInt()
+        if p >= 0x20 && p != 0x7f && !(p >= 0x80 && p <= 0x9f) {
+            clean.push(text.fromChar(c))
+        }
+    }
+    "\u{1b}]2;${clean.freeze() || ""}\u{7}"
+}

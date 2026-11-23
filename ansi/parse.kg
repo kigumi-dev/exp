@@ -1,0 +1,447 @@
+import text from std/text
+
+type Step =
+    | Take(used: usize, event: Event?)
+    | More
+
+/// The most bytes held back for an unterminated paste or OSC string.
+const maxHold: usize = 262144
+
+/// Decodes as many events as the buffer holds, leaving a trailing partial
+/// sequence behind for the next read. A lone ESC is partial, so `flush` is what
+/// resolves it once no more bytes are coming.
+pub fn decode(buf: &Bytes) -> Decoded {
+    run(buf, false)
+}
+
+/// Like `decode`, but for quiet input: a trailing partial sequence is read as
+/// the keys it most likely was and nothing is held back.
+pub fn flush(buf: &Bytes) -> Decoded {
+    run(buf, true)
+}
+
+fn run(buf: &Bytes, final: Bool) -> Decoded {
+    let mut events = Array.empty[Event]()
+    let mut at: usize = 0
+    for at < buf.len() {
+        match decodeOne(buf, at, final) {
+            Take(used, event) -> {
+                if event is Some(e) {
+                    events.push(e)
+                }
+                at = at + used
+            }
+            More -> {
+                break
+            }
+        }
+    }
+    Decoded {
+        events: events
+        used: at
+    }
+}
+
+/// The result of `decode`.
+pub type Decoded = {
+    pub events Array[Event]
+    pub used usize
+}
+
+fn decodeOne(buf: &Bytes, at: usize, final: Bool) -> Step {
+    match buf.get(at) || 0 {
+        0x1b -> decodeEscape(buf, at, false, final)
+        0x9b -> decodeCsi(buf, at, final, 1)
+        0x9d -> decodeOsc(buf, at, final, 1) || skip(1)
+        0x0d | 0x0a -> one(1, Event.KeyPress(plain(Code.Enter)))
+        0x09 -> one(1, Event.KeyPress(plain(Code.Tab)))
+        0x7f | 0x08 -> one(1, Event.KeyPress(plain(Code.Backspace)))
+        0x20 -> one(1, Event.KeyPress(plain(Code.Space)))
+        b if b < 0x20 -> one(1, Event.KeyPress(withCtrl(Code.Rune(ctrlChar(b)))))
+        _ -> decodeRune(buf, at, final)
+    }
+}
+
+pure fn ctrlChar(b: u8) -> Char {
+    if b >= 1 && b <= 26 {
+        return (b + 96).toChar()
+    }
+    (b + 64).toChar()
+}
+
+/// An invalid byte is dropped on its own, so the bytes after it are still read
+/// as keys.
+fn decodeRune(buf: &Bytes, at: usize, final: Bool) -> Step {
+    let b = buf.get(at) || 0
+    let len = utf8Len(b)
+    if len == 0 {
+        return skip(1)
+    }
+    let mut k: usize = 1
+    for k < len && at + k < buf.len() {
+        if !isContinuation(buf.get(at + k) || 0) {
+            return skip(1)
+        }
+        k = k + 1
+    }
+    if at + len > buf.len() {
+        if final {
+            return skip(buf.len() - at)
+        }
+        return More
+    }
+    let raw = buf.slice(at, at + len) || "".toBytes()
+    if String.fromBytes(raw) is Ok(s) {
+        if s.chars().first() is Some(c) {
+            return one(len, Event.KeyPress(plain(Code.Rune(c))))
+        }
+    }
+    skip(1)
+}
+
+/// 0 for bytes that cannot lead.
+pure fn utf8Len(b: u8) -> usize {
+    match b {
+        0x00..=0x7f -> 1
+        0xc2..=0xdf -> 2
+        0xe0..=0xef -> 3
+        0xf0..=0xf4 -> 4
+        _ -> 0
+    }
+}
+
+pure fn isContinuation(b: u8) -> Bool {
+    b >= 0x80 && b <= 0xbf
+}
+
+/// `esc`, `esc O x`, `esc [ ... final`, `esc ] ... st`, and alt+<key>. `nested`
+/// is set for the sequence after a leading ESC, which cannot itself be
+/// prefixed again; that bounds the recursion at two levels.
+fn decodeEscape(buf: &Bytes, at: usize, nested: Bool, final: Bool) -> Step {
+    let step = escapeSequence(buf, at, nested, final)
+    if final && step is More {
+        return altKey(buf, at, final)
+    }
+    step
+}
+
+fn escapeSequence(buf: &Bytes, at: usize, nested: Bool, final: Bool) -> Step {
+    if at + 1 >= buf.len() {
+        if final {
+            return one(1, Event.KeyPress(plain(Code.Escape)))
+        }
+        return More
+    }
+    let next = buf.get(at + 1) || 0
+    if next == 0x1b {
+        if nested {
+            return one(1, Event.KeyPress(plain(Code.Escape)))
+        }
+        return altKey(buf, at, final)
+    }
+    if next == 0x4f {
+        if at + 2 >= buf.len() {
+            return More
+        }
+        let f = buf.get(at + 2) || 0
+        if f >= 0x40 && f <= 0x7e {
+            if ss3Code(f) is Some(code) {
+                return one(3, Event.KeyPress(plain(code)))
+            }
+            return skip(3)
+        }
+    }
+    if next == 0x5b {
+        return decodeCsi(buf, at, final, 2)
+    }
+    if next == 0x5d {
+        if decodeOsc(buf, at, final, 2) is Some(step) {
+            return step
+        }
+    }
+    altKey(buf, at, final)
+}
+
+fn altKey(buf: &Bytes, at: usize, final: Bool) -> Step {
+    if at + 1 >= buf.len() {
+        return one(1, Event.KeyPress(plain(Code.Escape)))
+    }
+    let prefixed = buf.get(at + 1) == Some(0x1b)
+    let inner = if prefixed {
+        decodeEscape(buf, at + 1, true, final)
+    } else {
+        decodeOne(buf, at + 1, final)
+    }
+    match inner {
+        More -> {
+            return More
+        }
+        Take(used, event) -> {
+            match event {
+                Some(KeyPress(k)) -> {
+                    let alt = Key {
+                        code: k.code
+                        ctrl: k.ctrl
+                        alt: true
+                        shift: k.shift
+                    }
+                    one(1 + used, Event.KeyPress(alt))
+                }
+                Some(e) -> one(1 + used, e)
+                None -> {
+                    if prefixed {
+                        skip(1 + used)
+                    } else {
+                        one(1, Event.KeyPress(plain(Code.Escape)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An OSC string reply, `esc ] <digits> ; <text> BEL` or `... esc \\`, as
+/// terminals send for colour and clipboard queries. `esc ]` followed by
+/// anything else is alt+], so a reply is only recognised once `<digits> ;` has
+/// arrived; None means it is not one.
+fn decodeOsc(buf: &Bytes, at: usize, final: Bool, head: usize) -> Step? {
+    let mut i = at + head
+    for i < buf.len() && isDigit(buf.get(i) || 0) {
+        i = i + 1
+    }
+    if i >= buf.len() {
+        if final {
+            return None
+        }
+        return Some(More)
+    }
+    if i == at + head || buf.get(i) != Some(0x3b) {
+        return None
+    }
+    for i < buf.len() {
+        let c = buf.get(i) || 0
+        if c == 0x07 {
+            return Some(skip(i - at + 1))
+        }
+        if c == 0x1b {
+            if i + 1 >= buf.len() {
+                break
+            }
+            if buf.get(i + 1) == Some(0x5c) {
+                return Some(skip(i - at + 2))
+            }
+            return Some(skip(i - at))
+        }
+        if i - at > maxHold {
+            return Some(skip(buf.len() - at))
+        }
+        i = i + 1
+    }
+    if final {
+        return Some(skip(buf.len() - at))
+    }
+    Some(More)
+}
+
+pure fn isDigit(b: u8) -> Bool {
+    b >= 0x30 && b <= 0x39
+}
+
+pure fn ss3Code(f: u8) -> Code? {
+    match f {
+        0x41 -> Some(Code.Up)
+        0x42 -> Some(Code.Down)
+        0x43 -> Some(Code.Right)
+        0x44 -> Some(Code.Left)
+        0x46 -> Some(Code.End)
+        0x48 -> Some(Code.Home)
+        0x50..=0x53 -> Some(Code.Func((f - 0x4f).toInt()))
+        _ -> None
+    }
+}
+
+const pasteOpen: String = "\u{1b}[200~"
+const pasteClose: String = "\u{1b}[201~"
+
+/// A bracketed paste arrives as `esc [ 200 ~ <text> esc [ 201 ~`. The text is
+/// literal, so it is handed over whole instead of being decoded as keys.
+/// Waits for the closing marker; once the input has gone quiet or `maxHold`
+/// bytes have piled up without it, delivers the text received so far.
+fn decodePaste(buf: &Bytes, at: usize, final: Bool) -> Step {
+    let head = pasteOpen.len()
+    let start = at + head
+    let close = pasteClose.toBytes()
+    let mut i = start
+    for i < buf.len() {
+        if buf.get(i) == Some(0x1b) && buf.matchesAt(close, i) {
+            return pasteStep(buf, start, i, i + pasteClose.len())
+        }
+        i = i + 1
+    }
+    if final || buf.len() - start > maxHold {
+        return pasteStep(buf, start, buf.len(), buf.len())
+    }
+    More
+}
+
+fn pasteStep(buf: &Bytes, from: usize, to: usize, next: usize) -> Step {
+    let body = buf.slice(from, to) || "".toBytes()
+    if String.fromBytes(body) is Ok(textBody) {
+        return Take(next - (from - pasteOpen.len()), Some(Event.Paste(textBody)))
+    }
+    skip(next - (from - pasteOpen.len()))
+}
+
+/// `esc [ <params> <intermediates> <final>` as in ECMA-48 5.4. Only the key
+/// reports are turned into events; replies and other sequences are consumed
+/// and dropped so they cannot show up as key presses.
+fn decodeCsi(buf: &Bytes, at: usize, final: Bool, head: usize) -> Step {
+    if head == 2 && buf.matchesAt(pasteOpen.toBytes(), at) {
+        return decodePaste(buf, at, final)
+    }
+    let mut i = at + head
+    let mut paramBuf = text.StringBuilder.new()
+    for i < buf.len() && isParamByte(buf.get(i) || 0) {
+        paramBuf.push(text.fromChar((buf.get(i) || 0).toChar()))
+        i = i + 1
+    }
+    if i - at > maxHold {
+        return skip(i - at)
+    }
+    let private = (buf.get(at + head) || 0) >= 0x3c && (buf.get(at + head) || 0) <= 0x3f
+    let mut intermediate = false
+    for i < buf.len() && (buf.get(i) || 0) >= 0x20 && (buf.get(i) || 0) <= 0x2f {
+        intermediate = true
+        i = i + 1
+    }
+    if i - at > maxHold {
+        return skip(i - at)
+    }
+    if i >= buf.len() {
+        return More
+    }
+    let f = buf.get(i) || 0
+    if f < 0x40 || f > 0x7e {
+        return skip(i - at)
+    }
+    let used = i - at + 1
+    if private || intermediate {
+        return skip(used)
+    }
+    let params = paramBuf.freeze() || ""
+    if csiKey(f, params) is Some(key) {
+        return one(used, Event.KeyPress(key))
+    }
+    skip(used)
+}
+
+pure fn isParamByte(b: u8) -> Bool {
+    b >= 0x30 && b <= 0x3f
+}
+
+type Mods = {
+    ctrl Bool
+    alt Bool
+    shift Bool
+}
+
+/// The key a CSI sequence reports, if it reports one. xterm's PC-style forms
+/// are `esc [ 1 ; <mod> <A-D|F|H|P|Q|R|S>` and `esc [ <n> ; <mod> ~`; the
+/// final byte alone says nothing, since P, Q, R and S are other things in CSI.
+fn csiKey(f: u8, params: String) -> Key? {
+    let parts = params.split(";")
+    if parts.len() > 2 {
+        return None
+    }
+    let lead = paramAt(&parts, 0)
+    if modifiersOf(&parts) is Some(mods) {
+        if f == 0x7e {
+            if lead is Some(n) {
+                if tildeCode(n) is Some(code) {
+                    return Some(keyOf(code, mods))
+                }
+            }
+            return None
+        }
+        if f == 0x5a && params == "" {
+            return Some(Key {
+                code: Code.Tab
+                ctrl: false
+                alt: false
+                shift: true
+            })
+        }
+        if lead is Some(n) && n != 1 {
+            return None
+        }
+        if f >= 0x50 && f <= 0x53 && parts.len() != 2 {
+            return None
+        }
+        if csiCode(f) is Some(code) {
+            return Some(keyOf(code, mods))
+        }
+    }
+    None
+}
+
+pure fn csiCode(f: u8) -> Code? {
+    match f {
+        0x50 | 0x51 | 0x52 | 0x53 -> ss3Code(f)
+        0x41 | 0x42 | 0x43 | 0x44 | 0x46 | 0x48 -> ss3Code(f)
+        _ -> None
+    }
+}
+
+pure fn keyOf(code: Code, mods: Mods) -> Key {
+    Key {
+        code: code
+        ctrl: mods.ctrl
+        alt: mods.alt
+        shift: mods.shift
+    }
+}
+
+/// The number in a parameter; a sub-parameter (`5:3`) contributes its first
+/// part, and an empty parameter is None.
+fn paramAt(parts: &Array[String], i: usize) -> Int? {
+    let raw = parts.get(i) || ""
+    let head = raw.split(":").first() || ""
+    head |> text.parseInt
+}
+
+/// `1;5` means ctrl, `1;3` alt, `1;2` shift; the value is a bitmask plus one,
+/// and xterm only defines 1 to 16. None for anything outside that.
+fn modifiersOf(parts: &Array[String]) -> Mods? {
+    let raw = paramAt(parts, 1) || 1
+    if raw < 1 || raw > 16 {
+        return None
+    }
+    let mask = raw - 1
+    Some(Mods {
+        ctrl: mask / 4 % 2 == 1
+        alt: mask / 2 % 2 == 1
+        shift: mask % 2 == 1
+    })
+}
+
+pure fn tildeCode(n: Int) -> Code? {
+    match n {
+        1 | 7 -> Some(Code.Home)
+        2 -> Some(Code.Insert)
+        3 -> Some(Code.Delete)
+        4 | 8 -> Some(Code.End)
+        5 -> Some(Code.PageUp)
+        6 -> Some(Code.PageDown)
+        11..=15 -> Some(Code.Func(n - 10))
+        17..=21 -> Some(Code.Func(n - 11))
+        _ -> None
+    }
+}
+
+pure fn one(used: usize, event: Event) -> Step {
+    Take(used, Some(event))
+}
+
+pure fn skip(used: usize) -> Step {
+    Take(used, None)
+}

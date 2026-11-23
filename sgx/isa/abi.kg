@@ -1,0 +1,27 @@
+/// Register ABI between the host and the entry stub (design §5.1). On EENTER, rdi carries
+/// `kind << 32 | fn`; on EEXIT, rdi carries a status and the other registers its payload.
+pub const kindCall: Int = 0
+
+pub const kindReturn: Int = 1
+pub const kindFetch: Int = 2
+
+pub const statusDone: Int = 0
+pub const statusOcall: Int = 1
+pub const statusLog: Int = 2
+pub const statusReady: Int = 3
+pub const statusReplyTooLarge: Int = 4
+pub const statusFault: Int = 5
+
+pub const faultLost: Int = 0
+pub const faultCrashed: Int = 1
+pub const faultReentry: Int = 2
+pub const faultInvalidInput: Int = 3
+pub const faultOutOfMemory: Int = 4
+pub const faultUnavailable: Int = 5
+pub const faultException: Int = 6
+pub const faultBusy: Int = 7
+pub const faultUnknown: Int = 8
+
+/// Largest message the enclave copies in from the host. The host chooses the length, so without a
+/// cap a single call can exhaust the enclave's fixed heap.
+pub const maxMessage: Int = 16777216

@@ -1,0 +1,39 @@
+/// Byte offsets inside the TCS page.
+pub const tcsState: usize = 0
+
+pub const tcsFlags: usize = 8
+pub const tcsOssa: usize = 16
+pub const tcsCssa: usize = 24
+pub const tcsNssa: usize = 28
+pub const tcsOentry: usize = 32
+pub const tcsAep: usize = 40
+pub const tcsOfsBasgx: usize = 48
+pub const tcsOgsBasgx: usize = 56
+pub const tcsFsLimit: usize = 64
+pub const tcsGsLimit: usize = 68
+
+/// Byte offsets inside the TCS local storage page that GS points at. The image tool fills the
+/// values the runtime cannot know (stack top, heap, enclave size); the entry stub owns the rest.
+pub const tlsTos: usize = 0x00
+
+pub const tlsFlags: usize = 0x08
+pub const tlsLastRsp: usize = 0x10
+pub const tlsUserRsp: usize = 0x18
+pub const tlsUserRetip: usize = 0x20
+pub const tlsUserRbp: usize = 0x28
+pub const tlsUserR12: usize = 0x30
+pub const tlsUserR13: usize = 0x38
+pub const tlsUserR14: usize = 0x40
+pub const tlsUserR15: usize = 0x48
+pub const tlsUserFcw: usize = 0x50
+pub const tlsUserMxcsr: usize = 0x54
+pub const tlsTcsAddr: usize = 0x58
+pub const tlsHeapBase: usize = 0x60
+pub const tlsHeapSize: usize = 0x68
+pub const tlsEnclaveSize: usize = 0x70
+pub const tlsDebug: usize = 0x78
+pub const tlsTcsOffset: usize = 0x80
+pub const tlsArenaBase: usize = 0x88
+pub const tlsArenaSize: usize = 0x90
+pub const tlsFlagInitOnce: Int = 1
+pub const tlsAborted: usize = 0x98

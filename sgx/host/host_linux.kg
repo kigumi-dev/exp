@@ -1,0 +1,457 @@
+import ffi from std/ffi
+import fs from std/fs
+import build from github.com/kigumi-dev/exp/sgx/build
+import bytes from github.com/kigumi-dev/exp/sgx/bytes
+import isa from github.com/kigumi-dev/exp/sgx/isa
+import wire from github.com/kigumi-dev/exp/sgx/wire
+
+extern(C) {
+    fn open(path: *const u8, flags: i32, ...) -> i32
+    fn close(fd: i32) -> i32
+    fn ioctl(fd: i32, request: Int, arg: *const u8) -> i32
+    fn kg_sgx_map(addr: Int, len: usize, prot: i32, flags: i32, fd: i32) -> Int
+    fn kg_sgx_addr(p: *const u8) -> Int
+    fn free(p: *mut u8)
+    fn munmap(addr: *const u8, len: usize) -> i32
+    fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8
+    fn kg_sgx_vdso_available() -> i32
+    fn kg_sgx_enter(tcs: Int, io: *mut Regs) -> i32
+    fn kg_sgx_eenter(tcs: Int, io: *mut Regs) -> i32
+    fn kg_sgx_slurp(path: *const u8) -> *mut u8
+    fn kg_sgx_slurp_len() -> i64
+}
+
+const oRdwr: i32 = 2
+const protNone: i32 = 0
+const protRead: i32 = 1
+const protWrite: i32 = 2
+const protExec: i32 = 4
+const mapShared: i32 = 1
+const mapPrivate: i32 = 2
+const mapFixed: i32 = 16
+const mapAnonymous: i32 = 32
+const iocCreate: Int = 0x4008A400
+const iocAddPages: Int = 0xC030A401
+const iocInit: Int = 0x4008A402
+const pageMeasure: Int = 1
+const page: usize = 4096
+const arenaSize: usize = 1048576
+
+/// A running enclave: its address range, the ocall arena, and a reply buffer that grows on demand.
+pub type Loaded = resource {
+    fd i32
+    area Int
+    base Int
+    size Int
+    tcs Int
+    arena Int
+    reply Int
+    scratch Int
+}
+
+pub fn Loaded.drop(move self) {
+    unsafe {
+        _ = munmap(ptr(self.area), (self.size * 2).toUsize() || 0)
+        _ = munmap(ptr(self.arena), arenaSize)
+        _ = munmap(ptr(self.reply), arenaSize)
+        _ = munmap(ptr(self.scratch), page * 3)
+        _ = close(self.fd)
+    }
+}
+
+pub fn available() -> Availability {
+    let dev = match ffi.CString.new(&"/dev/sgx_enclave") {
+        Ok(c) -> c
+        Err(e) -> return Availability.Unavailable(e.message())
+    }
+    let fd = unsafe {
+        open(dev.ptr(), oRdwr)
+    }
+    if fd < 0 {
+        return Availability.Unavailable("/dev/sgx_enclave cannot be opened (no SGX, launch control locked, or no permission)")
+    }
+    _ = unsafe {
+        close(fd)
+    }
+    Availability.Hardware
+}
+
+fn ptr(addr: Int) -> *const u8 {
+    unsafe {
+        ffi.offset(ffi.null[u8](), addr)
+    }
+}
+
+fn anonymous(len: usize, prot: i32) -> Result[Int, Failure] {
+    let a = unsafe {
+        kg_sgx_map(0, len, prot, mapPrivate | mapAnonymous, -1)
+    }
+    if a == -1 {
+        fail Failure { text: "mmap failed" }
+    }
+    a
+}
+
+fn put(dst: Int, data: Bytes) {
+    if data.len() > 0 {
+        unsafe {
+            memcpy(ffi.toMut(ptr(dst)), ffi.bytesPtr(&data), data.len())
+        }
+    }
+}
+
+fn putLe(dst: Int, v: Int) {
+    unsafe {
+        ffi.writeI64(ffi.toMut(ffi.cast[i64](ptr(dst))), v)
+    }
+}
+
+fn secsPage(size: Int, base: Int, ssaFrameSize: Int, sig: Bytes) -> Bytes {
+    let mut b = bytes.Buf.new()
+    b.le(size, 8)
+    b.le(base, 8)
+    b.le(ssaFrameSize, 4)
+    b.bytes(build.slice(sig, 900, 4))
+    b.zeros(24)
+    b.bytes(build.slice(sig, 928, 16))
+    b.padTo(page)
+    b.finish()
+}
+
+fn prot(flags: Int) -> i32 {
+    if (flags & 0xFF00) == isa.pageTcs {
+        return protRead | protWrite
+    }
+    let r = if (flags & isa.secinfoR) != 0 {
+        protRead
+    } else {
+        protNone
+    }
+    let w = if (flags & isa.secinfoW) != 0 {
+        protWrite
+    } else {
+        protNone
+    }
+    let x = if (flags & isa.secinfoX) != 0 {
+        protExec
+    } else {
+        protNone
+    }
+    r | w | x
+}
+
+/// ECREATE, EADD every page of the stream, EINIT with the signature, then the first entry that
+/// hands the arena to the enclave and waits for `statusReady`.
+/// Whole file as bytes; `fs.Files.readBytes` is too slow for a multi-megabyte image.
+fn slurp(path: String) -> Result[Bytes, Failure] {
+    let c = match ffi.CString.new(&path) {
+        Ok(v) -> v
+        Err(e) -> fail Failure { text: e.message() }
+    }
+    let p = unsafe {
+        kg_sgx_slurp(c.ptr())
+    }
+    if ffi.isNull(ffi.toConst(p)) {
+        fail Failure { text: "cannot read ${path}" }
+    }
+    let n = unsafe {
+        kg_sgx_slurp_len()
+    }
+    let data = unsafe {
+        ffi.bytesFrom(ffi.toConst(p), n.toUsize() || 0)
+    }
+    unsafe {
+        free(p)
+    }
+    data
+}
+
+pub fn load(files: fs.Files, sgxsPath: String, sigPath: String, handlers: Handlers) -> Result[Loaded, Failure] {
+    let sgxs = slurp(sgxsPath)?
+    let sig = slurp(sigPath)?
+    if sig.len() != isa.sizeSigstruct {
+        fail Failure { text: "signature file is not a SIGSTRUCT" }
+    }
+    let blocks = build.decode(sgxs) || (e) => fail Failure { text: e.message() }
+    let head = blocks.get(0) || fail Failure { text: "empty stream" }
+    let ssaFrameSize = match head {
+        build.Block.Ecreate(s, _) -> s
+        _ -> fail Failure { text: "stream does not start with ECREATE" }
+    }
+    let head2 = blocks.get(0) || fail Failure { text: "empty stream" }
+    let size = match head2 {
+        build.Block.Ecreate(_, z) -> z.toInt() || 0
+        _ -> fail Failure { text: "stream does not start with ECREATE" }
+    }
+    let dev = match ffi.CString.new(&"/dev/sgx_enclave") {
+        Ok(c) -> c
+        Err(e) -> fail Failure { text: e.message() }
+    }
+    let fd = unsafe {
+        open(dev.ptr(), oRdwr)
+    }
+    if fd < 0 {
+        fail Failure { text: "cannot open /dev/sgx_enclave" }
+    }
+    let scratch = anonymous(page * 3, protRead | protWrite)?
+    let dataPage = scratch
+    let secinfoPage = scratch + (page.toInt() || 0)
+    let argsPage = scratch + 2 * (page.toInt() || 0)
+    let area = anonymous((size * 2).toUsize() || 0, protNone)?
+    let base = (area + size - 1) / size * size
+    put(dataPage, secsPage(size, base, ssaFrameSize, sig))
+    putLe(argsPage, dataPage)
+    if unsafe {
+        ioctl(fd, iocCreate, ptr(argsPage))
+    } < 0 {
+        fail Failure { text: "SGX_IOC_ENCLAVE_CREATE failed: ${ffi.lastError().message()}" }
+    }
+    let mut i: usize = 1
+    for i < blocks.len() {
+        let block = blocks.get(i) || fail Failure { text: "missing block" }
+        match block {
+            build.Block.Eadd(offset, flags, data, measured) -> {
+                put(dataPage, data)
+                put(secinfoPage, bytes.zeros(64))
+                putLe(secinfoPage, flags)
+                putLe(argsPage, dataPage)
+                putLe(argsPage + 8, offset.toInt() || 0)
+                putLe(argsPage + 16, page.toInt() || 0)
+                putLe(argsPage + 24, secinfoPage)
+                putLe(argsPage + 32, if measured {
+                    pageMeasure
+                } else {
+                    0
+                })
+                putLe(argsPage + 40, 0)
+                if unsafe {
+                    ioctl(fd, iocAddPages, ptr(argsPage))
+                } < 0 {
+                    fail Failure { text: "SGX_IOC_ENCLAVE_ADD_PAGES failed at 0x${offset}: ${ffi.lastError().message()}" }
+                }
+                let target = base + (offset.toInt() || 0)
+                let mapped = unsafe {
+                    kg_sgx_map(target, page, prot(flags), mapShared | mapFixed, fd)
+                }
+                if mapped != target {
+                    fail Failure { text: "mmap of enclave page 0x${offset} failed: ${ffi.lastError().message()}" }
+                }
+            }
+            _ -> fail Failure { text: "unexpected ECREATE" }
+        }
+        i = i + 1
+    }
+    put(dataPage, sig)
+    putLe(argsPage, dataPage)
+    if unsafe {
+        ioctl(fd, iocInit, ptr(argsPage))
+    } < 0 {
+        fail Failure { text: "SGX_IOC_ENCLAVE_INIT failed: ${ffi.lastError().message()}" }
+    }
+    let arena = anonymous(arenaSize, protRead | protWrite)?
+    let reply = anonymous(arenaSize, protRead | protWrite)?
+    let tcs = tcsOffset(&blocks) || fail Failure { text: "no TCS page" }
+    let l = Loaded {
+        fd: fd
+        area: area
+        base: base
+        size: size
+        tcs: base + tcs
+        arena: arena
+        reply: reply
+        scratch: scratch
+    }
+    let first = enter(&l, regs(isa.kindCall << 32, 0, 0, arena, arenaSize.toInt() || 0), handlers) || (f) => fail Failure { text: "first entry: ${f.message()}" }
+    if first.regs.rdi != isa.statusReady {
+        fail Failure { text: "enclave did not report ready (status ${first.regs.rdi})" }
+    }
+    l
+}
+
+fn tcsOffset(blocks: &Array[build.Block]) -> Int? {
+    for b in blocks {
+        match b {
+            build.Block.Eadd(offset, flags, _, _) -> {
+                if (flags & 0xFF00) == isa.pageTcs {
+                    return offset.toInt() || 0
+                }
+            }
+            _ -> {}
+        }
+    }
+    None
+}
+
+fn regs(rdi: Int, rsi: Int, rdx: Int, r8: Int, r9: Int) -> Regs {
+    Regs {
+        rdi: rdi
+        rsi: rsi
+        rdx: rdx
+        r8: r8
+        r9: r9
+        ret: 0
+        exceptionVector: 0
+        exceptionError: 0
+        exceptionAddr: 0
+    }
+}
+
+fn hostBytes(l: &Loaded, addr: Int, len: Int) -> Result[Bytes, wire.Fault] {
+    if len < 0 || addr < 0 || len > 0x7FFFFFFF || (addr < l.base + l.size && addr + len > l.base) {
+        fail wire.Fault.InvalidInput("enclave passed a bad host range")
+    }
+    unsafe {
+        ffi.bytesFrom(ptr(addr), len.toUsize() || 0)
+    }
+}
+
+/// Where the enclave wrote its reply: the fixed buffer, or a temporary one when it was larger.
+type Exit = {
+    regs Regs
+    buf Int
+    cap usize
+    temporary Bool
+}
+
+/// One EENTER and the exits that are handled here (ocall, log, oversized reply); returns the
+/// registers of the exit the caller has to interpret (done, ready or fault).
+fn enter(l: &Loaded, first: Regs, handlers: Handlers) -> Result[Exit, wire.Fault] {
+    let mut next = first
+    let mut buf = l.reply
+    let mut cap = arenaSize
+    let mut temporary = false
+    for {
+        let cell = ffi.CValue.new(next)
+        // Why not always the vDSO: a kernel booted with `vdso=0` (SGX-Step setups) has no
+        // __vdso_sgx_enter_enclave, so fall back to ENCLU[EENTER] and lose exception reporting.
+        let ret = if unsafe {
+            kg_sgx_vdso_available()
+        } != 0 {
+            unsafe {
+                kg_sgx_enter(l.tcs, cell.ptr())
+            }
+        } else {
+            unsafe {
+                kg_sgx_eenter(l.tcs, cell.ptr())
+            }
+        }
+        let got = cell.get()
+        if ret != 0 {
+            if temporary {
+                _ = unsafe {
+                    munmap(ptr(buf), cap)
+                }
+            }
+            if got.exceptionVector != 0 {
+                fail wire.Fault.Exception(got.exceptionVector, got.exceptionAddr)
+            }
+            fail wire.Fault.Unavailable("vDSO entry failed with ${ret}")
+        }
+        if got.rdi == isa.statusOcall {
+            let msg = hostBytes(l, got.rdx, got.r8)?
+            let f = handlers.ocall
+            next = match f(got.rsi, msg) {
+                Ok(reply) -> {
+                    put(l.arena, reply)
+                    regs(isa.kindReturn << 32, l.arena, reply.len().toInt() || 0, 0, 0)
+                }
+                Err(fault) -> {
+                    let text = fault.message().toBytes()
+                    put(l.arena, text)
+                    regs((isa.kindReturn << 32) | faultCode(fault), l.arena, text.len().toInt() || 0, 0, 0)
+                }
+            }
+        } else if got.rdi == isa.statusLog {
+            let data = hostBytes(l, got.rdx, got.r8)?
+            let g = handlers.log
+            g(got.rsi, data)
+            next = regs(isa.kindReturn << 32, 0, 0, 0, 0)
+        } else if got.rdi == isa.statusReplyTooLarge {
+            let needed = bytes.roundUp(got.rsi.toUsize() || 0, page)
+            if temporary {
+                _ = unsafe {
+                    munmap(ptr(buf), cap)
+                }
+            }
+            buf = anonymous(needed, protRead | protWrite) || (e) => fail wire.Fault.OutOfMemory
+            cap = needed
+            temporary = true
+            next = regs(isa.kindFetch << 32, 0, 0, buf, needed.toInt() || 0)
+        } else {
+            return Exit {
+                regs: got
+                buf: buf
+                cap: cap
+                temporary: temporary
+            }
+        }
+    }
+}
+
+fn faultCode(f: wire.Fault) -> Int {
+    match f {
+        wire.Fault.EnclaveLost -> isa.faultLost
+        wire.Fault.EnclaveCrashed -> isa.faultCrashed
+        wire.Fault.ReentryNotAllowed -> isa.faultReentry
+        wire.Fault.InvalidInput(_) -> isa.faultInvalidInput
+        wire.Fault.OutOfMemory -> isa.faultOutOfMemory
+        wire.Fault.Unavailable(_) -> isa.faultUnavailable
+        wire.Fault.Exception(_, _) -> isa.faultException
+        wire.Fault.Busy -> isa.faultBusy
+        wire.Fault.Unknown(_) -> isa.faultUnknown
+    }
+}
+
+fn faultOf(l: &Loaded, code: Int, addr: Int, len: Int) -> wire.Fault {
+    let text = match hostBytes(l, addr, len) {
+        Ok(b) -> String.fromBytes(b) || ""
+        Err(_) -> ""
+    }
+    match code {
+        0 -> wire.Fault.EnclaveLost
+        1 -> wire.Fault.EnclaveCrashed
+        2 -> wire.Fault.ReentryNotAllowed
+        3 -> wire.Fault.InvalidInput(text)
+        4 -> wire.Fault.OutOfMemory
+        5 -> wire.Fault.Unavailable(text)
+        7 -> wire.Fault.Busy
+        _ -> wire.Fault.Unknown(code)
+    }
+}
+
+/// Runs call `id` with the encoded `msg` and returns the encoded reply.
+pub fn call(l: &Loaded, id: Int, msg: Bytes, handlers: Handlers) -> Result[Bytes, wire.Fault] {
+    // Why the lets: with `&msg` and a `|| fallback` in the same argument list, the MIR droplent
+    // check reports a release of a reference this frame does not own.
+    let msgLen = msg.len().toInt() || 0
+    let arena = arenaSize.toInt() || 0
+    let first = regs((isa.kindCall << 32) | (id & 0xFFFFFFFF), addrOfBytes(&msg), msgLen, l.reply, arena)
+    let exit = enter(l, first, handlers)?
+    let got = exit.regs
+    let result = if got.rdi == isa.statusDone {
+        let n = got.rsi
+        if n < 0 || n > (exit.cap.toInt() || 0) {
+            Err(wire.Fault.InvalidInput("reply length is out of range"))
+        } else {
+            Ok(unsafe {
+                ffi.bytesFrom(ptr(exit.buf), n.toUsize() || 0)
+            })
+        }
+    } else if got.rdi == isa.statusFault {
+        Err(faultOf(l, got.rsi, got.rdx, got.r8))
+    } else {
+        Err(wire.Fault.Unknown(got.rdi))
+    }
+    if exit.temporary {
+        _ = unsafe {
+            munmap(ptr(exit.buf), exit.cap)
+        }
+    }
+    result
+}
+
+fn addrOfBytes(b: &Bytes) -> Int {
+    unsafe {
+        kg_sgx_addr(ffi.bytesPtr(b))
+    }
+}

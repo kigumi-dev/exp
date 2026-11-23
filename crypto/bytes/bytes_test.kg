@@ -1,0 +1,20 @@
+import hex from std/encoding/hex
+import test from std/test
+
+test "xor needs equal lengths" {
+    test.expectEq(hex.encode(xor(b"\xf0\xff", b"\x0f\x0f").unwrap()), "fff0")?
+    test.expectEq(xor(b"\xf0", b"\x0f\x0f") is None, true)?
+    test.expectEq(xor(b"", b"").unwrap().len(), 0)?
+}
+
+test "append copies every byte" {
+    let mut out = Array.of[u8](0xAA)
+    append(&mut out, b"\xbb\xcc")
+    test.expectEq(hex.encode(Bytes.fromArray(&out)), "aabbcc")?
+}
+
+test "append of nothing leaves the buffer alone" {
+    let mut out = Array.of[u8](1)
+    append(&mut out, b"")
+    test.expectEq(out.len(), 1)?
+}

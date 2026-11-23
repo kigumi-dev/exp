@@ -1,0 +1,33 @@
+#!/usr/bin/env kigumi
+
+import shop from shopsgx/bridge
+import enclavepkg from shopsgx/enclave
+import hostcalls from shopsgx/hostcalls
+
+let e = shop.Enclave.create(hostcalls.HostCtx { files: host.files() })?
+print "identity: ${e.whoAmI()?}"
+
+let order = enclavepkg.Order {
+    id: 21
+    items: Array.of("apple", "pear")
+    note: None
+}
+match e.tryPlace(order) {
+    Ok(receipt) -> print "placed, receipt ${receipt}"
+    Err(shop.CallError.App(enclavepkg.ShopError.TooLarge(n))) -> print "too large: ${n} items"
+    Err(err) -> print "error: ${err.message()}"
+}
+
+let tooBig = enclavepkg.Order {
+    id: 1
+    items: Array.of("a", "b", "c", "d")
+    note: Some("rush")
+}
+match e.tryPlace(tooBig) {
+    Ok(receipt) -> print "placed, receipt ${receipt}"
+    Err(shop.CallError.App(enclavepkg.ShopError.TooLarge(n))) -> print "too large: ${n} items"
+    Err(err) -> print "error: ${err.message()}"
+}
+
+let blob = e.sealNote("the enclave keeps this")?
+print "sealed ${blob.len()} bytes, opened: ${e.openNote(blob)?}"

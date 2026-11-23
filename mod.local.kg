@@ -1,0 +1,34 @@
+Replace {
+    name: "github.com/kigumi-dev/exp/ansi"
+    path: "ansi"
+}
+
+Replace {
+    name: "github.com/kigumi-dev/exp/crypto"
+    path: "crypto"
+}
+
+Replace {
+    name: "github.com/kigumi-dev/exp/secret/oram"
+    path: "secret/oram"
+}
+
+Replace {
+    name: "github.com/kigumi-dev/exp/sgx"
+    path: "sgx"
+}
+
+Replace {
+    name: "github.com/kigumi-dev/exp/style"
+    path: "style"
+}
+
+Replace {
+    name: "github.com/kigumi-dev/exp/term"
+    path: "term"
+}
+
+Replace {
+    name: "github.com/kigumi-dev/exp/unicode"
+    path: "unicode"
+}

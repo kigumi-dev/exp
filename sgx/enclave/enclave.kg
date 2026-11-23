@@ -1,0 +1,33 @@
+import wire from github.com/kigumi-dev/exp/sgx/wire
+
+/// Trusted runtime services; obtained only as the argument of the `@sgx.init` function.
+/// It is a Copy handle: store it in the enclave state and pass it where needed.
+pub type Runtime = {
+    simulated Bool
+    port fn(Int, Bytes) -> Result[Bytes, wire.Fault]
+}
+
+/// Whether this enclave runs in the simulation backend rather than in hardware.
+pub pure noalloc fn Runtime.isSimulated(self) -> Bool {
+    self.simulated
+}
+
+/// Sends an encoded ocall to the host and returns the encoded reply; used by generated wrappers.
+pub fn Runtime.ocall(self, id: Int, msg: Bytes) -> Result[Bytes, wire.Fault] {
+    let f = self.port
+    f(id, msg)
+}
+
+/// Builds the runtime handle; called by the bridge, not by enclave code.
+pub pure fn Runtime.new(simulated: Bool, ocall: escaping fn(Int, Bytes) -> Result[Bytes, wire.Fault]) -> Runtime {
+    Runtime {
+        simulated: simulated
+        port: ocall
+    }
+}
+
+/// Ordering token for ecall sequences; the enclave state keeps the current generation.
+pub type Session = {
+    pub id Int
+    pub generation Int
+}

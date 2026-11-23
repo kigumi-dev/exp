@@ -1,0 +1,32 @@
+import wire from github.com/kigumi-dev/exp/sgx/wire
+
+/// Untrusted side: loads an SGXS image through `/dev/sgx_enclave` and enters it with the
+/// register ABI of `isa/abi.kg`. Only the hosted Linux build does anything.
+pub type Availability = Hardware | Unavailable(reason: String)
+
+/// Registers exchanged with the entry stub plus the vDSO's exception report.
+pub type Regs layout(C) = {
+    pub rdi i64
+    pub rsi i64
+    pub rdx i64
+    pub r8 i64
+    pub r9 i64
+    pub ret i64
+    pub exceptionVector i64
+    pub exceptionError i64
+    pub exceptionAddr i64
+}
+
+pub type Failure = {
+    pub text String
+}
+
+pub fn Failure.message(self) -> String {
+    self.text
+}
+
+/// Host-side handlers a call may need: ocalls and the debug log of the enclave.
+pub type Handlers = {
+    pub ocall fn(Int, Bytes) -> Result[Bytes, wire.Fault]
+    pub log fn(Int, Bytes) -> Void
+}

@@ -1,0 +1,19 @@
+import ffi from std/ffi
+
+extern(C) {
+    fn kg_sha256(data: *const u8, n: usize, out: *mut u8)
+    fn malloc(n: usize) -> *mut u8
+    fn free(p: *mut u8)
+}
+
+/// `sum` computed by the C implementation; needs `kigumi build` (the interpreter has no foreign calls).
+/// Why not the Kigumi one: the AOT runtime boxes every integer, so hashing megabytes takes minutes.
+pub fn sumFast(data: Bytes) -> Bytes {
+    unsafe {
+        let out = malloc(size)
+        kg_sha256(ffi.bytesPtr(&data), data.len(), out)
+        let result = ffi.bytesFrom(ffi.toConst(out), size)
+        free(out)
+        result
+    }
+}

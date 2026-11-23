@@ -1,0 +1,106 @@
+import aes from github.com/kigumi-dev/exp/crypto/aes
+import gcm from github.com/kigumi-dev/exp/crypto/gcm
+import bytes from github.com/kigumi-dev/exp/sgx/bytes
+import enclave from github.com/kigumi-dev/exp/sgx/enclave
+import isa from github.com/kigumi-dev/exp/sgx/isa
+import wire from github.com/kigumi-dev/exp/sgx/wire
+
+/// Sealing: AES-128-GCM under a key EGETKEY derives from the enclave's identity. The blob is
+/// Intel's `sgx_sealed_data_t` (KEYREQUEST, plain text offset, payload size, tag, ciphertext, aad)
+/// with a zero IV and a fresh random KEYID per blob, so Intel SDK enclaves can open it too.
+pub type Policy = UniqueKey | ProductKey
+
+pub type SealError = Boundary(fault: wire.Fault) | Malformed(what: String) | Unsealable
+
+pub fn SealError.message(self) -> String {
+    match self {
+        Boundary(f) -> f.message()
+        Malformed(what) -> "malformed sealed data: ${what}"
+        Unsealable -> "sealed data does not open with this enclave's key"
+    }
+}
+
+const headerSize: usize = 560
+const attributeMaskFlags: Int = -72057594037927925
+const miscMask: Int = 0xF0000000
+
+/// Seals for this exact enclave (MRENCLAVE policy).
+pub fn withUniqueKey(rt: enclave.Runtime, plaintext: Bytes, aad: Bytes) -> Result[Bytes, SealError] {
+    sealWith(rt, Policy.UniqueKey, plaintext, aad)
+}
+
+/// Seals for every enclave of the same signer and product (MRSIGNER policy).
+pub fn withProductKey(rt: enclave.Runtime, plaintext: Bytes, aad: Bytes) -> Result[Bytes, SealError] {
+    sealWith(rt, Policy.ProductKey, plaintext, aad)
+}
+
+pub fn sealWith(rt: enclave.Runtime, policy: Policy, plaintext: Bytes, aad: Bytes) -> Result[Bytes, SealError] {
+    let me = enclave.selfReport(bytes.zeros(isa.sizeReportData)) || (f) => fail SealError.Boundary(f)
+    let request = keyRequest(policy, me, rt.randomBytes(32))
+    let key = sealKey(request)?
+    let sealed = gcm.seal(&key, bytes.zeros(12), plaintext, aad) || (e) => fail SealError.Malformed(e.message())
+    let n = plaintext.len()
+    let ciphertext = bytes.slice(sealed, 0, n)
+    let tag = bytes.slice(sealed, n, 16)
+    let mut b = bytes.Buf.new()
+    b.bytes(request)
+    b.le(n.toInt() || 0, 4)
+    b.zeros(12)
+    b.le((n + aad.len()).toInt() || 0, 4)
+    b.zeros(12)
+    b.bytes(tag)
+    b.bytes(ciphertext)
+    b.bytes(aad)
+    b.finish()
+}
+
+/// Opens a blob sealed by `withUniqueKey` / `withProductKey`; `aad` must match what was sealed.
+pub fn unseal(rt: enclave.Runtime, sealed: Bytes) -> Result[Unsealed, SealError] {
+    if sealed.len() < headerSize {
+        fail SealError.Malformed("shorter than the header")
+    }
+    let request = bytes.slice(sealed, 0, isa.sizeKeyRequest)
+    let textLen = bytes.le(sealed, 512, 4).toUsize() || 0
+    let payloadLen = bytes.le(sealed, 528, 4).toUsize() || 0
+    if textLen > payloadLen || headerSize + payloadLen != sealed.len() {
+        fail SealError.Malformed("lengths do not add up")
+    }
+    let tag = bytes.slice(sealed, 544, 16)
+    let ciphertext = bytes.slice(sealed, headerSize, textLen)
+    let aad = bytes.slice(sealed, headerSize + textLen, payloadLen - textLen)
+    let key = sealKey(request)?
+    let plaintext = gcm.open(&key, bytes.zeros(12), ciphertext.concat(tag), aad) || (e) => fail SealError.Unsealable
+    Unsealed {
+        plaintext: plaintext
+        aad: aad
+    }
+}
+
+pub type Unsealed = {
+    pub plaintext Bytes
+    pub aad Bytes
+}
+
+fn sealKey(request: Bytes) -> Result[aes.Key, SealError] {
+    let raw = isa.egetkey(request) || (e) => fail SealError.Boundary(wire.Fault.Unavailable(e.message()))
+    aes.expand(raw) || (e) => fail SealError.Malformed(e.message())
+}
+
+fn keyRequest(policy: Policy, report: Bytes, keyId: Bytes) -> Bytes {
+    let keyPolicy = match policy {
+        UniqueKey -> isa.keyPolicyMrEnclave
+        ProductKey -> isa.keyPolicyMrSigner
+    }
+    let mut b = bytes.Buf.new()
+    b.le(isa.keyNameSeal, 2)
+    b.le(keyPolicy, 2)
+    b.bytes(bytes.slice(report, isa.reportIsvSvn, 2))
+    b.le(0, 2)
+    b.bytes(bytes.slice(report, isa.reportCpuSvn, 16))
+    b.le(attributeMaskFlags, 8)
+    b.le(0, 8)
+    b.bytes(keyId)
+    b.le(miscMask, 4)
+    b.padTo(isa.sizeKeyRequest)
+    b.finish()
+}

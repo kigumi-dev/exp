@@ -1,0 +1,402 @@
+import test from std/test
+import text from std/text
+
+const red: String = "\u{1b}[31m"
+const off: String = "\u{1b}[0m"
+
+test "plain text measures like its characters" {
+    test.expectEq(textWidth(&"abc"), 3)?
+    test.expectEq(textWidth(&"あい"), 4)?
+    test.expectEq(textWidth(&""), 0)?
+}
+
+test "escape sequences take no cells" {
+    test.expectEq(textWidth(&"${red}abc${off}"), 3)?
+    test.expectEq(textWidth(&"${red}${off}"), 0)?
+    test.expectEq(textWidth(&"a${red}b${off}c"), 3)?
+}
+
+test "osc sequences take no cells" {
+    test.expectEq(textWidth(&"\u{1b}]2;title\u{7}hi"), 2)?
+}
+
+test "cursor moves take no cells" {
+    test.expectEq(textWidth(&"\u{1b}[10;4Hxy"), 2)?
+}
+
+test "truncate counts only visible cells" {
+    test.expectEq(truncate(&"${red}abcdef${off}", 3), "${red}abc${off}")?
+    test.expectEq(truncate(&"abc", 10), "abc")?
+}
+
+test "truncate keeps the escapes it passes" {
+    let got = truncate(&"${red}ab${off}cd", 3)
+    test.expectEq(textWidth(&got), 3)?
+    test.expectEq(got.contains(off), true)?
+}
+
+test "padRight measures the visible part" {
+    let got = padRight(&"${red}ab${off}", 5)
+    test.expectEq(textWidth(&got), 5)?
+    test.expectEq(got.endsWith("   "), true)?
+}
+
+test "padLeft measures the visible part" {
+    test.expectEq(textWidth(&padLeft(&"${red}ab${off}", 6)), 6)?
+}
+
+test "center splits the gap" {
+    test.expectEq(center(&"ab", 6), "  ab  ")?
+    test.expectEq(center(&"ab", 5), " ab  ")?
+    test.expectEq(textWidth(&center(&"${red}ab${off}", 6)), 6)?
+}
+
+test "wide characters still count double inside styles" {
+    test.expectEq(textWidth(&"${red}あ${off}"), 2)?
+    test.expectEq(textWidth(&padRight(&"${red}あ${off}", 5)), 5)?
+}
+
+test "a wide character straddling the limit is dropped, not halved" {
+    test.expectEq(truncate(&"あい", 3), "あ")?
+    test.expectEq(truncate(&"あい", 4), "あい")?
+    test.expectEq(truncate(&"aあ", 2), "a")?
+}
+
+test "padding a wide string leaves no half cell" {
+    test.expectEq(padRight(&"あい", 3), "あ ")?
+    test.expectEq(textWidth(&padRight(&"あ", 5)), 5)?
+}
+
+const fam: String = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"
+
+test "a zwj emoji sequence is two cells, not one per emoji" {
+    test.expectEq(textWidth(&fam), 2)?
+    test.expectEq(textWidth(&"${red}${fam}${off}"), 2)?
+}
+
+test "padding around a zwj sequence reaches the target width" {
+    test.expectEq(textWidth(&padRight(&fam, 6)), 6)?
+    test.expectEq(textWidth(&padLeft(&fam, 6)), 6)?
+    test.expectEq(textWidth(&center(&fam, 6)), 6)?
+}
+
+test "truncate clips at cluster boundaries" {
+    test.expectEq(textWidth(&truncate(&fam, 2)), 2)?
+    // One cell cannot hold a two-cell cluster, so it is dropped whole.
+    test.expectEq(textWidth(&truncate(&fam, 1)), 0)?
+    test.expectEq(textWidth(&truncate(&"${fam}ab", 3)), 3)?
+}
+
+test "clipping a styled cluster still closes the style" {
+    let cut = truncate(&"${red}${fam}${off}ab", 2)
+    test.expectEq(textWidth(&cut), 2)?
+    test.expectEq(cut.contains(off), true)?
+}
+
+test "visible drops escapes and keeps the text" {
+    test.expectEq(visible(&"${red}ab${off}"), "ab")?
+    test.expectEq(visible(&"a\u{1b}[10;4Hb"), "ab")?
+    test.expectEq(visible(&"plain"), "plain")?
+}
+
+test "a flag pair measures two cells" {
+    test.expectEq(textWidth(&"\u{1f1ef}\u{1f1f5}"), 2)?
+    test.expectEq(textWidth(&padRight(&"\u{1f1ef}\u{1f1f5}", 5)), 5)?
+}
+
+const link: String = "\u{1b}]8;;http://example.com\u{1b}\\ABCDEFGHIJ\u{1b}]8;;\u{1b}\\"
+const linkBel: String = "\u{1b}]8;;http://example.com\u{7}ABCDEFGHIJ\u{1b}]8;;\u{7}"
+
+test "an st-terminated osc ends at st" {
+    test.expectEq(textWidth(&"\u{1b}]0;title\u{1b}\\hi"), 2)?
+    test.expectEq(visible(&"\u{1b}]0;title\u{1b}\\hi"), "hi")?
+}
+
+test "an osc 8 hyperlink takes no cells of its own" {
+    test.expectEq(visible(&link), "ABCDEFGHIJ")?
+    test.expectEq(textWidth(&link), 10)?
+    test.expectEq(visible(&linkBel), "ABCDEFGHIJ")?
+    test.expectEq(textWidth(&linkBel), 10)?
+}
+
+test "dcs apc pm and sos strings end at st" {
+    test.expectEq(visible(&"\u{1b}P0;1|q\u{1b}\\AB"), "AB")?
+    test.expectEq(visible(&"\u{1b}_Gi=1;data\u{1b}\\AB"), "AB")?
+    test.expectEq(visible(&"\u{1b}^note\u{1b}\\AB"), "AB")?
+    test.expectEq(visible(&"\u{1b}Xnote\u{1b}\\AB"), "AB")?
+}
+
+test "bel ends an osc but not the other strings" {
+    test.expectEq(visible(&"\u{1b}]0;t\u{7}AB"), "AB")?
+    test.expectEq(visible(&"\u{1b}_a\u{7}b\u{1b}\\AB"), "AB")?
+    test.expectEq(visible(&"\u{1b}Pa\u{7}b\u{1b}\\AB"), "AB")?
+}
+
+test "an esc inside a string abandons it and starts a new sequence" {
+    test.expectEq(visible(&"\u{1b}]0;t\u{1b}[31mAB"), "AB")?
+}
+
+test "escape sequences with intermediates take no cells" {
+    test.expectEq(visible(&"\u{1b}(BAB"), "AB")?
+    test.expectEq(visible(&"\u{1b}#8AB"), "AB")?
+    test.expectEq(visible(&"\u{1b}=AB"), "AB")?
+}
+
+test "truncate keeps the reset past the clip point" {
+    test.expectEq(truncate(&"${red}abc${off}", 2), "${red}ab${off}")?
+    test.expectEq(truncate(&"ab${red}cd${off}", 2), "ab${red}${off}")?
+}
+
+test "truncate keeps escapes of a cluster it drops" {
+    test.expectEq(truncate(&"a${red}あ${off}b", 2), "a${red}${off}")?
+}
+
+test "truncate closes a hyperlink it clips" {
+    test.expectEq(truncate(&link, 3), "\u{1b}]8;;http://example.com\u{1b}\\ABC\u{1b}]8;;\u{1b}\\")?
+    test.expectEq(truncate(&link, 10), link)?
+    test.expectEq(truncate(&link, 20), link)?
+}
+
+test "truncate keeps trailing escapes when nothing is clipped" {
+    test.expectEq(truncate(&"ab${off}", 5), "ab${off}")?
+    test.expectEq(truncate(&"${red}${off}", 5), "${red}${off}")?
+}
+
+test "truncate drops a sequence cut off by the end of the string" {
+    test.expectEq(truncate(&"ab\u{1b}", 5), "ab")?
+    test.expectEq(truncate(&"ab\u{1b}[31", 5), "ab")?
+    test.expectEq(truncate(&"ab\u{1b}]8;;http://x", 5), "ab")?
+    test.expectEq(truncate(&"ab\u{1b}]8;;http://x\u{1b}", 5), "ab")?
+}
+
+test "padding a string that ends mid-sequence reaches the width" {
+    test.expectEq(padRight(&"ab\u{1b}", 5), "ab   ")?
+    test.expectEq(padRight(&"\u{1b}[", 5), "     ")?
+    test.expectEq(textWidth(&center(&"\u{1b}[", 4)), 4)?
+    test.expectEq(textWidth(&padLeft(&"ab\u{1b}]0;t", 5)), 5)?
+}
+
+test "padding a string with an st-terminated hyperlink reaches the width" {
+    test.expectEq(textWidth(&padRight(&link, 20)), 20)?
+    test.expectEq(textWidth(&padRight(&link, 3)), 3)?
+}
+
+fn fitCorpus() -> Array[String] {
+    let mut xs = Array.empty[String]()
+    xs.push("")
+    xs.push("abc")
+    xs.push("${red}abcdef${off}")
+    xs.push("ab${red}cd${off}")
+    xs.push("${red}ab${off}cd")
+    xs.push("${red}a${off}${red}b${off}")
+    xs.push("\u{1b}[1mab\u{1b}[31mcd\u{1b}[22mef\u{1b}[39mgh\u{1b}[0m")
+    xs.push("\u{1b}[1m\u{1b}[4m\u{1b}[38;2;1;2;3mabc\u{1b}[m")
+    xs.push("\u{1b}[38;5;196mabc\u{1b}[0;1mdef\u{1b}[0m")
+    xs.push(link)
+    xs.push(linkBel)
+    xs.push("${red}${link}${off}")
+    xs.push("x${link}y${link}z")
+    xs.push("\u{1b}]0;title\u{1b}\\hi")
+    xs.push("\u{1b}]2;title\u{7}hi")
+    xs.push("\u{1b}P0;1|q\u{1b}\\AB")
+    xs.push("\u{1b}_Gi=1;data\u{1b}\\AB${red}CD${off}")
+    xs.push("\u{1b}(BAB")
+    xs.push("\u{1b}[10;4Hxy")
+    xs.push("${red}\u{3042}\u{3044}\u{3046}\u{3048}\u{304a}${off}")
+    xs.push("a${red}\u{3042}${off} b")
+    xs.push("\u{3042}a\u{3044}b\u{3046}")
+    xs.push("${red}${fam}${off}ab")
+    xs.push("a${red}${fam}${off}${fam}b")
+    xs.push("e\u{301}x${red}e\u{301}${off}y")
+    xs.push("e${red}\u{301}${off}x")
+    xs.push("\u{1f600}${red}\u{1f600}${off}\u{1f600}")
+    xs.push("\u{1f1ef}\u{1f1f5}${red}\u{1f1ef}\u{1f1f5}${off}")
+    xs.push("ab${red}")
+    xs.push("ab\u{1b}")
+    xs.push("ab\u{1b}[")
+    xs.push("${red}ab\u{1b}[3")
+    xs.push("\u{1b}[")
+    xs.push("ab\u{1b}]8;;http://x")
+    xs.push("ab\u{1b}]8;;http://x\u{1b}")
+    xs.push("${link}\u{1b}")
+    xs
+}
+
+fn show(s: &String) -> String {
+    text.replace(s.concat(""), "\u{1b}", "<ESC>")
+}
+
+fn complete(s: &String) -> Bool {
+    let mut state = Scan.Plain
+    for c in s.chars() {
+        state = step(state, c)
+    }
+    state is Plain
+}
+
+fn escapes(s: &String) -> Array[String] {
+    let mut out = Array.empty[String]()
+    let mut cur = text.StringBuilder.new()
+    let mut state = Scan.Plain
+    for c in s.chars() {
+        let before = state
+        state = step(state, c)
+        if !(before is Plain && state is Plain) {
+            cur.push(text.fromChar(c))
+            if state is Plain {
+                out.push(cur.freeze() || "")
+                cur = text.StringBuilder.new()
+            }
+        }
+    }
+    out
+}
+
+fn sgrActive(e: &String) -> Bool {
+    let cs = e.chars()
+    let mut active = false
+    for i in 2..(cs.len() - 1) {
+        let p = (cs.get(i) || ' ').toInt()
+        if p != 0x30 && p != 0x3b {
+            active = true
+        }
+    }
+    active
+}
+
+fn linkActive(e: &String) -> Bool {
+    let cs = e.chars()
+    let mut seen = 0
+    let mut uri = 0
+    for i in 4..cs.len() {
+        let p = (cs.get(i) || ' ').toInt()
+        if seen > 0 && uri == 0 && p != 0x7 && p != 0x1b && p != 0x5c {
+            uri = 1
+        }
+        if p == 0x3b {
+            seen = seen + 1
+        }
+    }
+    uri > 0
+}
+
+fn leaks(s: &String) -> Bool {
+    let mut styled = false
+    let mut linked = false
+    for e in escapes(s) {
+        if e.startsWith("\u{1b}[") && e.endsWith("m") {
+            styled = sgrActive(&e)
+        }
+        if e.startsWith("\u{1b}]8;") {
+            linked = linkActive(&e)
+        }
+    }
+    styled || linked
+}
+
+test "the helpers see styles and hyperlinks" {
+    test.expectEq(leaks(&"${red}ab"), true)?
+    test.expectEq(leaks(&"${red}ab${off}"), false)?
+    test.expectEq(leaks(&"\u{1b}[1mab\u{1b}[m"), false)?
+    test.expectEq(leaks(&"\u{1b}[0;1mab"), true)?
+    test.expectEq(leaks(&link), false)?
+    test.expectEq(leaks(&"\u{1b}]8;;http://x\u{7}ab"), true)?
+    test.expectEq(leaks(&"\u{1b}]8;id=1;http://x\u{1b}\\ab"), true)?
+    test.expectEq(leaks(&"ab"), false)?
+}
+
+test "property: truncate never exceeds the width" {
+    for s in fitCorpus() {
+        for n in 0..12 {
+            let got = truncate(&s, n)
+            if textWidth(&got) > n {
+                fail test.failure("truncate(${show(&s)}, ${n}) = ${show(&got)} is ${textWidth(&got)} cells")
+            }
+        }
+    }
+}
+
+test "property: truncate keeps a prefix of the visible text" {
+    for s in fitCorpus() {
+        for n in 0..12 {
+            let got = truncate(&s, n)
+            if !visible(&s).startsWith(visible(&got)) {
+                fail test.failure("truncate(${show(&s)}, ${n}) = ${show(&got)} is not a prefix")
+            }
+        }
+    }
+}
+
+test "property: truncate never leaves open a style or link the input closed" {
+    for s in fitCorpus() {
+        for n in 0..12 {
+            let got = truncate(&s, n)
+            if leaks(&got) && !leaks(&s) {
+                fail test.failure("truncate(${show(&s)}, ${n}) = ${show(&got)} leaks")
+            }
+        }
+    }
+}
+
+test "property: truncate keeps a complete string that fits unchanged" {
+    for s in fitCorpus() {
+        if complete(&s) && truncate(&s, textWidth(&s)) != s {
+            fail test.failure("truncate(${show(&s)}) changed it")
+        }
+    }
+}
+
+test "property: padding lands on exactly the requested width" {
+    for s in fitCorpus() {
+        for n in 0..12 {
+            let right = padRight(&s, n)
+            let left = padLeft(&s, n)
+            let mid = center(&s, n)
+            if textWidth(&right) != n || textWidth(&left) != n || textWidth(&mid) != n {
+                fail test.failure("pad(${show(&s)}, ${n}) = ${show(&right)} ${show(&left)} ${show(&mid)}")
+            }
+        }
+    }
+}
+
+test "property: padding never leaves open a style or link the input closed" {
+    for s in fitCorpus() {
+        for n in 0..12 {
+            if leaks(&padRight(&s, n)) && !leaks(&s) {
+                fail test.failure("padRight(${show(&s)}, ${n}) leaks")
+            }
+            if leaks(&padLeft(&s, n)) && !leaks(&s) {
+                fail test.failure("padLeft(${show(&s)}, ${n}) leaks")
+            }
+            if leaks(&center(&s, n)) && !leaks(&s) {
+                fail test.failure("center(${show(&s)}, ${n}) leaks")
+            }
+        }
+    }
+}
+
+test "property: padding a complete string that fits only appends spaces" {
+    for s in fitCorpus() {
+        if complete(&s) && padRight(&s, textWidth(&s) + 4) != s.concat("    ") {
+            fail test.failure("padRight(${show(&s)}) changed it")
+        }
+    }
+}
+
+test "an escape inside an unterminated sequence starts a new one" {
+    // A terminal abandons a sequence when it sees ESC, so the scanner has to
+    // as well, or an unterminated CSI swallows whatever follows it.
+    test.expectEq(visible(&"a\u{1b}[31\u{1b}[0mb"), "ab")?
+    test.expectEq(textWidth(&"a\u{1b}[31\u{1b}[0mb"), 2)?
+}
+
+test "two escapes in a row do not swallow a character" {
+    test.expectEq(visible(&"a\u{1b}\u{1b}[0mb"), "ab")?
+}
+
+test "a title keeps its spaces and loses its control bytes" {
+    // The trailing BEL is the terminator, so the body is what must be clean.
+    test.expectEq(setTitle("a b"), "\u{1b}]2;a b\u{7}")?
+    test.expectEq(setTitle("a\u{7}b"), "\u{1b}]2;ab\u{7}")?
+    test.expectEq(setTitle("a\u{1b}b"), "\u{1b}]2;ab\u{7}")?
+}

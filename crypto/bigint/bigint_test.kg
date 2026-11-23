@@ -1,0 +1,129 @@
+import hex from std/encoding/hex
+import test from std/test
+
+test "small add sub mul divRem" {
+    let a = Nat.fromInt(12345)
+    let b = Nat.fromInt(67890)
+    test.expectEq(a.add(&b).toHex(), "1396b")?
+    test.expectEq(b.sub(&a).toHex(), "d8f9")?
+    test.expectEq(a.mul(&b).toHex(), "31f46c22")?
+    let dr = b.divRem(&a)
+    test.expectEq(dr.quotient.toHex(), "5")?
+    test.expectEq(dr.remainder.toHex(), "1815")?
+}
+
+test "256-bit add sub mul divRem" {
+    let a = Nat.fromHex("1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f5").unwrap()
+    let b = Nat.fromHex("c9612e7696a6cecc1b78e510617311d8a3c2ce6f447ed4d57b").unwrap()
+    test.expectEq(a.add(&b).toHex(), "1e2feb89414c350571563b686a5587e046464e924c0343835485c78ea13a8770")?
+    test.expectEq(a.sub(&b).toHex(), "1e2feb89414c3372aef94e3b1cb7efa9547c2dcf65df923bcee8e905a390dc7a")?
+    test.expectEq(a.mul(&b).toHex(), "17bf15919b738d5a862ca871f745e45f0573bf934498cbf3a85f5fd0f208a56244aed92294acd66079ebea0042a7a7a53d4232241f18d159b7")?
+    let dr = a.divRem(&b)
+    test.expectEq(dr.quotient.toHex(), "265ff89f3dba69")?
+    test.expectEq(dr.remainder.toHex(), "c2fc479d4ed853de271ad8a93b82c3e8db1672139536afc482")?
+    test.expectEq(a.compare(&b), Ordering.Greater)?
+    test.expectEq(b.compare(&a), Ordering.Less)?
+    test.expectEq(a.compare(&a), Ordering.Equal)?
+}
+
+test "dividend smaller than divisor" {
+    let a = Nat.fromInt(5)
+    let b = Nat.fromInt(100)
+    let dr = a.divRem(&b)
+    test.expectEq(dr.quotient.isZero(), true)?
+    test.expectEq(dr.remainder.toHex(), "5")?
+}
+
+test "zero basics" {
+    let z = Nat.zero()
+    test.expectEq(z.isZero(), true)?
+    test.expectEq(z.toHex(), "0")?
+    test.expectEq(z.byteLen(), 0)?
+    test.expectEq(z.add(&z).isZero(), true)?
+}
+
+test "bytes big-endian round trip, exact width" {
+    let a = Nat.fromHex("1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f5").unwrap()
+    let data = hex.decode("1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f5")?
+    test.expectEq(hex.encode(a.toBytesBe(32)), "1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f5")?
+    test.expectEq(Nat.fromBytesBe(data).toHex(), a.toHex())?
+}
+
+test "bytes little-endian round trip, exact width" {
+    let a = Nat.fromHex("1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f5").unwrap()
+    test.expectEq(hex.encode(a.toBytesLe(32)), "f5b165224a58b791df6af1d8303e61cdc4bb86c3d1c427103c344c4189eb2f1e")?
+    let data = hex.decode("f5b165224a58b791df6af1d8303e61cdc4bb86c3d1c427103c344c4189eb2f1e")?
+    test.expectEq(Nat.fromBytesLe(data).toHex(), a.toHex())?
+}
+
+test "bytes zero padding on the left when width is larger" {
+    let a = Nat.fromHex("1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f5").unwrap()
+    test.expectEq(hex.encode(a.toBytesBe(40)), "00000000000000001e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f5")?
+    test.expectEq(hex.encode(a.toBytesLe(40)), "f5b165224a58b791df6af1d8303e61cdc4bb86c3d1c427103c344c4189eb2f1e0000000000000000")?
+}
+
+test "bytes keep the low width bytes when width is smaller" {
+    let a = Nat.fromHex("1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f5").unwrap()
+    test.expectEq(hex.encode(a.toBytesBe(16)), "cd613e30d8f16adf91b7584a2265b1f5")?
+    test.expectEq(hex.encode(a.toBytesLe(16)), "f5b165224a58b791df6af1d8303e61cd")?
+}
+
+test "byteLen boundaries" {
+    test.expectEq(Nat.fromInt(0).byteLen(), 0)?
+    test.expectEq(Nat.fromInt(1).byteLen(), 1)?
+    test.expectEq(Nat.fromInt(255).byteLen(), 1)?
+    test.expectEq(Nat.fromInt(256).byteLen(), 2)?
+    test.expectEq(Nat.fromInt(65535).byteLen(), 2)?
+    test.expectEq(Nat.fromInt(65536).byteLen(), 3)?
+    test.expectEq(Nat.fromInt(16777215).byteLen(), 3)?
+    test.expectEq(Nat.fromInt(16777216).byteLen(), 4)?
+    test.expectEq(Nat.fromInt(4294967295).byteLen(), 4)?
+    test.expectEq(Nat.fromHex("100000000").unwrap().byteLen(), 5)?
+}
+
+test "shifts by 0, 1, 31, 32, 33, 100 bits" {
+    let a = Nat.fromHex("1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f5").unwrap()
+    test.expectEq(a.shl(0).toHex(), "1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f5")?
+    test.expectEq(a.shr(0).toHex(), "1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f5")?
+    test.expectEq(a.shl(1).toHex(), "3c5fd71282986878204f89a3870d77899ac27c61b1e2d5bf236eb09444cb63ea")?
+    test.expectEq(a.shr(1).toHex(), "f17f5c4a0a61a1e0813e268e1c35de266b09f186c78b56fc8dbac251132d8fa")?
+    test.expectEq(a.shl(31).toHex(), "f17f5c4a0a61a1e0813e268e1c35de266b09f186c78b56fc8dbac251132d8fa80000000")?
+    test.expectEq(a.shr(31).toHex(), "3c5fd71282986878204f89a3870d77899ac27c61b1e2d5bf236eb094")?
+    test.expectEq(a.shl(32).toHex(), "1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f500000000")?
+    test.expectEq(a.shr(32).toHex(), "1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a")?
+    test.expectEq(a.shl(33).toHex(), "3c5fd71282986878204f89a3870d77899ac27c61b1e2d5bf236eb09444cb63ea00000000")?
+    test.expectEq(a.shr(33).toHex(), "f17f5c4a0a61a1e0813e268e1c35de266b09f186c78b56fc8dbac25")?
+    test.expectEq(a.shl(100).toHex(), "1e2feb89414c343c1027c4d1c386bbc4cd613e30d8f16adf91b7584a2265b1f50000000000000000000000000")?
+    test.expectEq(a.shr(100).toHex(), "1e2feb89414c343c1027c4d1c386bbc4cd613e3")?
+}
+
+test "hex round trips, case insensitivity, and bad digit" {
+    test.expectEq(Nat.fromHex("DEADBEEF").unwrap().toHex(), "deadbeef")?
+    test.expectEq(Nat.fromHex("deadbeef").unwrap().toHex(), "deadbeef")?
+    test.expectEq(Nat.fromHex("0").unwrap().isZero(), true)?
+    test.expectEq(Nat.fromHex("") is None, true)?
+    test.expectEq(Nat.fromHex("12g4") is None, true)?
+}
+
+test "sgx q1/q2 formula for 256-bit s and m" {
+    let s = Nat.fromHex("d23f0824128b2f330c5c7fd0a6a3a4506513270e269e0d37f2a74de452e6b438").unwrap()
+    let m = Nat.fromHex("b6f675cc81e74ef5e8e25d940ed904759531985d5d9dc9f81818e811892f902b").unwrap()
+    let ss = s.mul(&s)
+    let dr1 = ss.divRem(&m)
+    let q1 = move dr1.quotient
+    test.expectEq(q1.toHex(), "f1992554d8e88a7de9064018f538ddad5fab814bca1afe101b0e4213de917ec7")?
+    let rest = ss.sub(&q1.mul(&m))
+    let dr2 = rest.mul(&s).divRem(&m)
+    test.expectEq(dr2.quotient.toHex(), "a011b1c76b05008bc798437cef86a5c55001ca65a8c3bec3ba5df60c84a55fd4")?
+}
+
+test "3072-bit class divRem completes and matches" {
+    let s = Nat.fromHex("aa107e26c5e7a9b2e95dce5f0ad20cd35b46c33e80629121d9a06d54462a58d4e507a215cb8e98e4676cfe863b28ba76a776ac5ed7b97091b8f4bddd1c839b76fd7913ba3e31767d0e18f1fcbfb2638f03c28f7c7706ff547fe9d21ea74c2ba7a9413fbe213469575e3e91a8be951694eff6c534b240dea1e512ac9c775b8a02985ebf26ec7637e3e2309d258d40c0e71622b32be290ff80f61d7f7e2a37f01454aaf5f1accf5b64dee038f32fb18e06355a720d80102493df80c099f84fecdfa4631386333e83e7f626fcb506047e7945116dc8132a306a66fec476a19cba54d568f80d3a0b69bdf3050dadfc4ba632c8a11e62e168acea65e6cc5740f2cfeac787a322b3bcf65f0d9af26d92290d1af986cda743bbc371262f4e933020f69dd66accb4fe8f76dca542805a18f011cad1b91665d85b150fa4802ecacb64f722a4ca3944517028bba5bbc11dcc753bb4e0d1587121cf69c07bbf224e7d9510a788a0a8b792e19f1a915a7f79df5bab03e57e02d0147f2e18adc67c94c8065964").unwrap()
+    let m = Nat.fromHex("8c79c79173c1781ef464e6154e73df62c4780dfa1b44a73987917e649d7ec7374cdd9598f9a1ad6b809191ac0a1d96fa89aefb4973d100c42ad6b7c667917fa3d37ecb2aceb2c51b6f2862d7245d50af5030611e7d7233748ff33ac3198f804ede130d64d0cf4746e46768fc1417473fd5d1e80b405a02cd1b3446dca7df26f119d66532ec520389e4100cdcc9911e11d7566181757de7bc0d3af0610b87f71c77bdb423ebfde304c60a1f969e5314e5e16b8ebf0d14dc867e400777c50e1a48df55bfc54f60b704862466b761427ee547273b510eadb5feb2f3f176fb77ff5cec310b9fdb6697ee1836ace2917ec95d609488b0c50e9482156462fe860fd81e68e58d99095c7fb7ce063f79fe96c6c3197829efe49e55c77788ea60dc00c35d56b747ec97265810781f87623eebfbc625c6c9db4823dd0aa0731642849a6d23042fe0a03524bcb80f8421d6cbad07371a21b50d3a4a7f0e35a22fef2bede9b6cb1085f08da2df6c9cb894a4e9e4c35f6d2665c51beba342d0ea39b374207aaa").unwrap()
+    let ss = s.mul(&s)
+    let dr1 = ss.divRem(&m)
+    test.expectEq(dr1.quotient.toHex(), "cde2af79602a07e8ea0f5efd9705fdd88cb3a7c228a69938c5947d28b06e6f3fcd81e0003cac3721253cb411dbd43def52cdabe517495c85f5cc6c1a3e62dd4861509069c546a9d226b983f86e1be70ac78da201717539dd5a2345fbbf0aaad72a5160a5c4fedd47b71587471cda5d6a11d16e342a3e0f5d2f5b0b301baa24b56a87b683da4b41a3e2b1569c76480ef9328b0fff2689540cdc94189ca69cfa8f65e2c1f8e7d37c7d7f59c73422997a46410bc2c00f9ea99f8cff8d48db1431a30b117baceb4d12d8c67a8a28026f3b3290aeea66d2194a8e5361a8aa1aacc4200136e08f5e17da48bf0d6b3eed0e3793253efb5d15ad4cd945326bd9576fc2486d7b99dbf7b860e95c3eebb2728e506b25494b0eec63def562537af36f36768fd1897f6133ee954d39677875092ddccf7e74e808c62e1969bb26fe8038134823ad1b709d49c38960836761d795e560a51933a10ef02628b945a00fdb66fc047da230cc4b6ff9b872d19c7094a6239e8295d306b11e383a3d0f8250c32a62229b")?
+    let rest = ss.sub(&dr1.quotient.mul(&m))
+    let dr2 = rest.mul(&s).divRem(&m)
+    test.expectEq(dr2.quotient.toHex(), "318bd1689b14f21eec23e1bd68ebe7486559edb908287fb486bfa40da4ede1d93beaf39770f3338685f1c25d8de6ec6cb137c41d12cce6cf0f4735b01fe48e3a8f7876b2788d50aca6acf8bb5532646999544391aee3baa1e2dd0b8ecdd5f2c22b801a7ae0542a6c38bab342d23453d13c5a46bbd7eff258d440954d7f3a9da16c411cc21f8697c41ea714d1bcbf1081f46bd3908b19bb7665e87256c59f30587a071fef48a82e82f98a0ed8818803797610e8fd9ad1e81881579ed0a223d95e517e3d82f92017a7e6c9ad31aedd12a1fd476aa06767dd23d19a14d04230f113cdedb54ed7755710cffe46534899f65ebdf6452066e662796452d1e88969b51b202d6f542efacb246177f65c2f96faa9f1b5f7073d05942c82cc56a306e5af82350c3e63aa073ff7244d06b04589f96a3dc7ba5502d74fef7ca0391880f7f8c6c53319245a7f8d46032d1ff25312df4a0af300d2eac49205d4b52234f4b63f6db4e28daf1c081b66d83dacc4aafa68e0a3640bd6590fbc01b70e277efe3d8f74")?
+}

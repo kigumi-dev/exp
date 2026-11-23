@@ -1,0 +1,9 @@
+# make が作る
+build/
+
+# sgxgen が作る (make gen / make gen-hw)
+enclave/dispatch.kg
+enclave/outside/
+bridge/
+bridgehw/
+cmd/enclave/

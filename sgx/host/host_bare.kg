@@ -1,0 +1,20 @@
+import fs from std/fs
+import wire from github.com/kigumi-dev/exp/sgx/wire
+
+pub type Loaded = resource {
+    fd i32
+}
+
+pub fn Loaded.drop(move self) {}
+
+pub fn available() -> Availability {
+    Availability.Unavailable("no SGX driver on this target")
+}
+
+pub fn load(files: fs.Files, sgxsPath: String, sigPath: String, handlers: Handlers) -> Result[Loaded, Failure] {
+    fail Failure { text: "no SGX driver on this target" }
+}
+
+pub fn call(l: &Loaded, id: Int, msg: Bytes, handlers: Handlers) -> Result[Bytes, wire.Fault] {
+    fail wire.Fault.Unavailable("no SGX driver on this target")
+}

@@ -1,0 +1,69 @@
+import test from std/test
+import bytes from github.com/kigumi-dev/exp/sgx/bytes
+import enclave from github.com/kigumi-dev/exp/sgx/enclave
+import isa from github.com/kigumi-dev/exp/sgx/isa
+import wire from github.com/kigumi-dev/exp/sgx/wire
+
+fn runtime() -> enclave.Runtime {
+    enclave.Runtime.new(true, (id: Int, msg: Bytes) => Err(wire.Fault.Unknown(id)))
+}
+
+test "self report verifies and carries the data" {
+    let mut data: Array[u8] = Array.empty()
+    let mut i: usize = 0
+    for i < 64 {
+        data.push((i.toInt() || 0).toU8() || 0)
+        i = i + 1
+    }
+    let payload = Bytes.fromArray(&data)
+    let r = report(bytes.zeros(isa.sizeTargetInfo), payload)?
+    test.expectEq(r.len(), isa.sizeReport)?
+    test.expectEq(verifyLocal(r)?, true)?
+    test.expectEq(dataOf(r).get(63) || 0, 63)?
+}
+
+test "a tampered report fails" {
+    let r = report(bytes.zeros(isa.sizeTargetInfo), bytes.zeros(64))?
+    let mut bad: Array[u8] = Array.empty()
+    let mut i: usize = 0
+    for i < r.len() {
+        let b = r.get(i) || 0
+        bad.push(if i == isa.reportData {
+            1
+        } else {
+            b
+        })
+        i = i + 1
+    }
+    test.expectEq(verifyLocal(Bytes.fromArray(&bad))?, false)?
+}
+
+test "target info of a report points back at the reporter" {
+    let r = report(bytes.zeros(isa.sizeTargetInfo), bytes.zeros(64))?
+    let t = targetInfoOf(r)?
+    test.expectEq(t.len(), isa.sizeTargetInfo)?
+    test.expectEq(bytes.slice(t, 0, 32).len(), 32)?
+    let again = report(t, bytes.zeros(64))?
+    test.expectEq(verifyLocal(again)?, true)?
+}
+
+test "identity is stable" {
+    let rt = runtime()
+    let a = rt.identity()?
+    let b = rt.identity()?
+    test.expectEq(a.mrEnclave.len(), 32)?
+    test.expectEq(a.debug, true)?
+    test.expectEq(a.simulated, true)?
+    test.expectEq(a.mrSigner.get(0) || 0, b.mrSigner.get(0) || 0)?
+}
+
+test "the documented wrappers agree with the raw calls" {
+    let rt = runtime()
+    let raw = localReport(rt, bytes.zeros(64), bytes.zeros(isa.sizeTargetInfo))?
+    let seen = verifyLocalReport(rt, raw)?
+    let me = rt.identity()?
+    test.expectEq(seen.uniqueId.get(0) || 0, me.mrEnclave.get(0) || 0)?
+    test.expectEq(seen.signerId.get(31) || 0, me.mrSigner.get(31) || 0)?
+    test.expectEq(seen.debug, true)?
+    test.expectEq(seen.data.len(), 64)?
+}

@@ -1,0 +1,27 @@
+/// The two byte-string operations `std` still does not have. `slice` / `zeros` /
+/// `fill` / `indexOf` are in `std/prelude`, constant-time comparison is in
+/// `std/crypto/subtle`, and big-endian word access is in `std/binary`; `xor` has
+/// no std home yet, and `append` exists because `Array.appendAll` takes another
+/// `Array` and there is no `Bytes.toArray`.
+/// a xor b; None when the lengths differ.
+pub pure fn xor(a: Bytes, b: Bytes) -> Bytes? {
+    if a.len() != b.len() {
+        return None
+    }
+    let mut out = Array.empty[u8]()
+    let mut i: usize = 0
+    for i < a.len() {
+        out.push(a[i] ^ b[i])
+        i = i + 1
+    }
+    Some(Bytes.fromArray(&out))
+}
+
+/// Appends every byte of data to out.
+pub pure fn append(out: &mut Array[u8], data: Bytes) {
+    let mut i: usize = 0
+    for i < data.len() {
+        out.push(data[i])
+        i = i + 1
+    }
+}

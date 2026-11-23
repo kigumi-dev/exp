@@ -1,0 +1,39 @@
+import hex from std/encoding/hex
+import test from std/test
+
+test "AES-128 FIPS-197 C.1 encrypt" {
+    let key = expand(hex.decode("000102030405060708090a0b0c0d0e0f")?)?
+    let pt = hex.decode("00112233445566778899aabbccddeeff")?
+    let ct = key.encryptBlock(pt)
+    test.expectEq(hex.encode(ct), "69c4e0d86a7b0430d8cdb78070b4c55a")?
+}
+
+test "AES-128 FIPS-197 C.1 decrypt inverts" {
+    let key = expand(hex.decode("000102030405060708090a0b0c0d0e0f")?)?
+    let ct = hex.decode("69c4e0d86a7b0430d8cdb78070b4c55a")?
+    let pt = key.decryptBlock(ct)
+    test.expectEq(hex.encode(pt), "00112233445566778899aabbccddeeff")?
+}
+
+test "AES-256 FIPS-197 C.3 encrypt" {
+    let key = expand(hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?)?
+    let pt = hex.decode("00112233445566778899aabbccddeeff")?
+    let ct = key.encryptBlock(pt)
+    test.expectEq(hex.encode(ct), "8ea2b7ca516745bfeafc49904b496089")?
+}
+
+test "AES-256 FIPS-197 C.3 decrypt inverts" {
+    let key = expand(hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?)?
+    let ct = hex.decode("8ea2b7ca516745bfeafc49904b496089")?
+    let pt = key.decryptBlock(ct)
+    test.expectEq(hex.encode(pt), "00112233445566778899aabbccddeeff")?
+}
+
+test "rejects a bad key length" {
+    let r = expand(hex.decode("00112233")?)
+    let failed = match r {
+        Ok(_) -> false
+        Err(_) -> true
+    }
+    test.expectEq(failed, true)?
+}

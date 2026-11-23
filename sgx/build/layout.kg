@@ -1,0 +1,173 @@
+import bytes from github.com/kigumi-dev/exp/sgx/bytes
+import isa from github.com/kigumi-dev/exp/sgx/isa
+
+/// Sizes the image tool adds around the ELF segments.
+pub type Config = {
+    pub mut heapMiB Int
+    pub mut stackKiB Int
+    pub mut nssa Int
+    pub mut debug Bool
+}
+
+pub pure fn Config.default() -> Config {
+    Config {
+        heapMiB: 4
+        stackKiB: 256
+        nssa: 1
+        debug: true
+    }
+}
+
+/// One enclave page: `flags` is the SECINFO word (permissions and page type), `data` is 4096 bytes.
+pub type Page = {
+    pub offset usize
+    pub flags Int
+    pub data Bytes
+}
+
+pub type Image = {
+    pub size usize
+    pub ssaFrameSize Int
+    pub pages Array[Page]
+    pub entry usize
+    pub tcsOffset usize
+    pub tlsOffset usize
+    pub heapBase usize
+    pub heapSize usize
+    pub stackTop usize
+}
+
+const page: usize = 4096
+const rw: Int = 3
+
+/// Lays the segments out from their ELF addresses, then appends heap, TCS, SSA, TLS and stack
+/// separated by unmapped guard pages. Every page is measured.
+pub fn plan(elf: &Elf, cfg: &Config) -> Result[Image, Failure] {
+    let mut pages: Array[Page] = Array.empty()
+    let mut cursor: usize = 0
+    for seg in elf.segments {
+        let start = seg.vaddr / page * page
+        let end = bytes.roundUp(seg.vaddr + seg.memSize, page)
+        if start < cursor {
+            fail failure("segments overlap or are not sorted at 0x${start}")
+        }
+        let flags = secinfoFlags(seg.flags) | isa.pageReg
+        let mut p = start
+        for p < end {
+            pages.push(Page {
+                offset: p
+                flags: flags
+                data: segmentPage(&seg, p)
+            })
+            p = p + page
+        }
+        cursor = end
+    }
+    let heapSize = (cfg.heapMiB * 1048576).toUsize() || 0
+    let stackSize = (cfg.stackKiB * 1024).toUsize() || 0
+    let nssa = cfg.nssa.toUsize() || 1
+    cursor = cursor + page
+    let heapBase = cursor
+    cursor = cursor + heapSize + page
+    let tcsOffset = cursor
+    cursor = cursor + page
+    let ssaOffset = cursor
+    cursor = cursor + nssa * page
+    let tlsOffset = cursor
+    cursor = cursor + page + page
+    let stackBase = cursor
+    cursor = cursor + stackSize
+    let stackTop = cursor
+    let size = bytes.nextPow2(cursor + page)
+    zeroPages(&mut pages, heapBase, heapSize)
+    pages.push(Page {
+        offset: tcsOffset
+        flags: isa.pageTcs
+        data: tcsPage(elf.entry, ssaOffset, nssa, tlsOffset)
+    })
+    zeroPages(&mut pages, ssaOffset, nssa * page)
+    pages.push(Page {
+        offset: tlsOffset
+        flags: rw | isa.pageReg
+        data: tlsPage(stackTop, heapBase, heapSize, size, cfg.debug, tcsOffset)
+    })
+    zeroPages(&mut pages, stackBase, stackSize)
+    Image {
+        size: size
+        ssaFrameSize: 1
+        pages: pages
+        entry: elf.entry
+        tcsOffset: tcsOffset
+        tlsOffset: tlsOffset
+        heapBase: heapBase
+        heapSize: heapSize
+        stackTop: stackTop
+    }
+}
+
+fn segmentPage(seg: &Segment, offset: usize) -> Bytes {
+    let lo = if offset > seg.vaddr {
+        offset
+    } else {
+        seg.vaddr
+    }
+    let hi = if offset + page < seg.vaddr + seg.data.len() {
+        offset + page
+    } else {
+        seg.vaddr + seg.data.len()
+    }
+    let mut b = bytes.Buf.new()
+    if lo < hi {
+        b.zeros(lo - offset)
+        b.bytes(slice(seg.data, lo - seg.vaddr, hi - lo))
+    }
+    b.padTo(page)
+    b.finish()
+}
+
+fn zeroPages(pages: &mut Array[Page], base: usize, size: usize) {
+    let zero = bytes.zeros(page)
+    let mut p: usize = 0
+    for p < size {
+        pages.push(Page {
+            offset: base + p
+            flags: rw | isa.pageReg
+            data: zero
+        })
+        p = p + page
+    }
+}
+
+fn tcsPage(entry: usize, ssaOffset: usize, nssa: usize, tlsOffset: usize) -> Bytes {
+    let mut b = bytes.Buf.new()
+    b.le(0, 8)
+    b.le(0, 8)
+    b.le(ssaOffset.toInt() || 0, 8)
+    b.le(0, 4)
+    b.le(nssa.toInt() || 0, 4)
+    b.le(entry.toInt() || 0, 8)
+    b.le(0, 8)
+    b.le(tlsOffset.toInt() || 0, 8)
+    b.le(tlsOffset.toInt() || 0, 8)
+    b.le(0xFFFFFFFF, 4)
+    b.le(0xFFFFFFFF, 4)
+    b.padTo(page)
+    b.finish()
+}
+
+fn tlsPage(stackTop: usize, heapBase: usize, heapSize: usize, size: usize, debug: Bool, tcsOffset: usize) -> Bytes {
+    let mut b = bytes.Buf.new()
+    b.le(stackTop.toInt() || 0, 8)
+    b.padTo(isa.tlsHeapBase)
+    b.le(heapBase.toInt() || 0, 8)
+    b.le(heapSize.toInt() || 0, 8)
+    b.le(size.toInt() || 0, 8)
+    b.le(if debug {
+        1
+    } else {
+        0
+    }, 8)
+    b.le(tcsOffset.toInt() || 0, 8)
+    b.padTo(page)
+    b.finish()
+}

@@ -1,0 +1,508 @@
+import fmt from std/fmt
+import test from std/test
+
+/// Arbitrary-precision unsigned integers, base 2^32 limbs, little-endian, no trailing zero limb.
+pub type Nat = {
+    limbs Array[Int]
+}
+
+pub type DivRem = {
+    pub quotient Nat
+    pub remainder Nat
+}
+
+const mask32: Int = 0xFFFFFFFF
+const one: Int = 1
+
+pub pure fn Nat.zero() -> Nat {
+    Nat { limbs: Array.empty() }
+}
+
+pub pure fn Nat.fromInt(v: Int) -> Nat {
+    if v == 0 {
+        return Nat.zero()
+    }
+    let mut out: Array[Int] = Array.empty()
+    let mut x = v
+    for x > 0 {
+        out.push(x & mask32)
+        x = x >> 32
+    }
+    Nat { limbs: out }
+}
+
+pub pure fn Nat.fromBytesBe(data: Bytes) -> Nat {
+    let n = data.len()
+    let mut limbs: Array[Int] = Array.empty()
+    let mut i: usize = n
+    for i > 0 {
+        let start = if i >= 4 {
+            i - 4
+        } else {
+            0
+        }
+        let mut limb: Int = 0
+        let mut j = start
+        for j < i {
+            limb = (limb << 8) | (data.get(j) || 0).toInt()
+            j = j + 1
+        }
+        limbs.push(limb)
+        i = start
+    }
+    Nat { limbs: trim(&limbs) }
+}
+
+pub pure fn Nat.fromBytesLe(data: Bytes) -> Nat {
+    let n = data.len()
+    let mut limbs: Array[Int] = Array.empty()
+    let mut i: usize = 0
+    for i < n {
+        let mut limb: Int = 0
+        let mut j: usize = 0
+        for j < 4 && i + j < n {
+            let shift = (j * 8)
+            limb = limb | ((data.get(i + j) || 0).toInt() << shift)
+            j = j + 1
+        }
+        limbs.push(limb)
+        i = i + 4
+    }
+    Nat { limbs: trim(&limbs) }
+}
+
+pub pure fn Nat.toBytesBe(self, width: usize) -> Bytes {
+    let mut full: Array[u8] = Array.empty()
+    let mut i = self.limbs.len()
+    for i > 0 {
+        i = i - 1
+        let limb = self.limbs.get(i) || 0
+        full.push(((limb >> 24) & 255).toU8() || 0)
+        full.push(((limb >> 16) & 255).toU8() || 0)
+        full.push(((limb >> 8) & 255).toU8() || 0)
+        full.push((limb & 255).toU8() || 0)
+    }
+    let fullLen = full.len()
+    let mut out: Array[u8] = Array.empty()
+    if fullLen <= width {
+        let mut k: usize = 0
+        for k < width - fullLen {
+            out.push(0)
+            k = k + 1
+        }
+        let mut j: usize = 0
+        for j < fullLen {
+            out.push(full.get(j) || 0)
+            j = j + 1
+        }
+    } else {
+        let start = fullLen - width
+        let mut j = start
+        for j < fullLen {
+            out.push(full.get(j) || 0)
+            j = j + 1
+        }
+    }
+    Bytes.fromArray(&out)
+}
+
+pub pure fn Nat.toBytesLe(self, width: usize) -> Bytes {
+    let mut full: Array[u8] = Array.empty()
+    let mut i: usize = 0
+    for i < self.limbs.len() {
+        let limb = self.limbs.get(i) || 0
+        full.push((limb & 255).toU8() || 0)
+        full.push(((limb >> 8) & 255).toU8() || 0)
+        full.push(((limb >> 16) & 255).toU8() || 0)
+        full.push(((limb >> 24) & 255).toU8() || 0)
+        i = i + 1
+    }
+    let fullLen = full.len()
+    let mut out: Array[u8] = Array.empty()
+    if fullLen <= width {
+        let mut j: usize = 0
+        for j < fullLen {
+            out.push(full.get(j) || 0)
+            j = j + 1
+        }
+        let mut k = fullLen
+        for k < width {
+            out.push(0)
+            k = k + 1
+        }
+    } else {
+        let mut j: usize = 0
+        for j < width {
+            out.push(full.get(j) || 0)
+            j = j + 1
+        }
+    }
+    Bytes.fromArray(&out)
+}
+
+pub pure fn Nat.byteLen(self) -> usize {
+    if self.limbs.len() == 0 {
+        return 0
+    }
+    let top = self.limbs.get(self.limbs.len() - 1) || 0
+    let extra: usize = if top > 0xFFFFFF {
+        4
+    } else if top > 0xFFFF {
+        3
+    } else if top > 0xFF {
+        2
+    } else {
+        1
+    }
+    (self.limbs.len() - 1) * 4 + extra
+}
+
+pub pure fn Nat.isZero(self) -> Bool {
+    self.limbs.len() == 0
+}
+
+pub pure fn Nat.compare(self, other: &Nat) -> Ordering {
+    let la = self.limbs.len()
+    let lb = other.limbs.len()
+    if la != lb {
+        return if la < lb {
+            Ordering.Less
+        } else {
+            Ordering.Greater
+        }
+    }
+    let mut i = la
+    for i > 0 {
+        i = i - 1
+        let a = self.limbs.get(i) || 0
+        let b = other.limbs.get(i) || 0
+        if a != b {
+            return if a < b {
+                Ordering.Less
+            } else {
+                Ordering.Greater
+            }
+        }
+    }
+    Ordering.Equal
+}
+
+pub pure fn Nat.add(self, other: &Nat) -> Nat {
+    let na = self.limbs.len()
+    let nb = other.limbs.len()
+    let n = if na > nb {
+        na
+    } else {
+        nb
+    }
+    let mut out: Array[Int] = Array.empty()
+    let mut carry: Int = 0
+    let mut i: usize = 0
+    for i < n {
+        let a = self.limbs.get(i) || 0
+        let b = other.limbs.get(i) || 0
+        let s = a + b + carry
+        out.push(s & mask32)
+        carry = s >> 32
+        i = i + 1
+    }
+    if carry > 0 {
+        out.push(carry)
+    }
+    Nat { limbs: out }
+}
+
+pub pure fn Nat.sub(self, other: &Nat) -> Nat {
+    test.assert(!(self.compare(other) is Ordering.Less), "Nat.sub: the subtrahend is larger than self")
+    let na = self.limbs.len()
+    let mut out: Array[Int] = Array.empty()
+    let mut borrow: Int = 0
+    let mut i: usize = 0
+    for i < na {
+        let a = self.limbs.get(i) || 0
+        let b = other.limbs.get(i) || 0
+        let mut d = a - b - borrow
+        if d < 0 {
+            d = d + 4294967296
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        out.push(d)
+        i = i + 1
+    }
+    Nat { limbs: trim(&out) }
+}
+
+type Wide = {
+    lo Int
+    hi Int
+}
+
+fn mul32(a: Int, b: Int) -> Wide {
+    let al = a & 0xFFFF
+    let ah = a >> 16
+    let bl = b & 0xFFFF
+    let bh = b >> 16
+
+    let mut t = al * bl
+    let w0 = t & 0xFFFF
+    let mut k = t >> 16
+
+    t = ah * bl + k
+    let mut w1 = t & 0xFFFF
+    let w2 = t >> 16
+
+    t = al * bh + w1
+    w1 = t & 0xFFFF
+    k = t >> 16
+
+    let hi = ah * bh + w2 + k
+    let lo = (w1 << 16) | w0
+    Wide {
+        lo: lo
+        hi: hi
+    }
+}
+
+pub pure fn Nat.mul(self, other: &Nat) -> Nat {
+    let na = self.limbs.len()
+    let nb = other.limbs.len()
+    if na == 0 || nb == 0 {
+        return Nat.zero()
+    }
+    let mut acc: Array[Int] = Array.fill[Int](0, na + nb)
+    let mut i: usize = 0
+    for i < na {
+        let a = self.limbs.get(i) || 0
+        let mut carry: Int = 0
+        let mut j: usize = 0
+        for j < nb {
+            let b = other.limbs.get(j) || 0
+            let w = mul32(a, b)
+            let pos = i + j
+            let cur = acc.get(pos) || 0
+            let sum = cur + w.lo + carry
+            acc[pos] = sum & mask32
+            carry = w.hi + (sum >> 32)
+            j = j + 1
+        }
+        let mut pos = i + nb
+        for carry > 0 {
+            let cur = acc.get(pos) || 0
+            let sum = cur + carry
+            acc[pos] = sum & mask32
+            carry = sum >> 32
+            pos = pos + 1
+        }
+        i = i + 1
+    }
+    Nat { limbs: trim(&acc) }
+}
+
+pub pure fn Nat.shl(self, bits: usize) -> Nat {
+    if self.isZero() || bits == 0 {
+        return Nat { limbs: self.limbs.clone() }
+    }
+    let limbShift = bits / 32
+    let bitShift = bits % 32
+    let n = self.limbs.len()
+    let mut out: Array[Int] = Array.empty()
+    let mut i: usize = 0
+    for i < limbShift {
+        out.push(0)
+        i = i + 1
+    }
+    if bitShift == 0 {
+        i = 0
+        for i < n {
+            out.push(self.limbs.get(i) || 0)
+            i = i + 1
+        }
+    } else {
+        let mut carry: Int = 0
+        i = 0
+        for i < n {
+            let limb = self.limbs.get(i) || 0
+            let shifted = ((limb << bitShift) & mask32) | carry
+            out.push(shifted)
+            carry = limb >> (32 - bitShift)
+            i = i + 1
+        }
+        if carry > 0 {
+            out.push(carry)
+        }
+    }
+    Nat { limbs: trim(&out) }
+}
+
+pub pure fn Nat.shr(self, bits: usize) -> Nat {
+    if self.isZero() {
+        return Nat { limbs: self.limbs.clone() }
+    }
+    let limbShift = bits / 32
+    let bitShift = bits % 32
+    let n = self.limbs.len()
+    if limbShift >= n {
+        return Nat.zero()
+    }
+    let mut out: Array[Int] = Array.empty()
+    if bitShift == 0 {
+        let mut i = limbShift
+        for i < n {
+            out.push(self.limbs.get(i) || 0)
+            i = i + 1
+        }
+    } else {
+        let mut i = limbShift
+        for i < n {
+            let limb = self.limbs.get(i) || 0
+            let hiPart = limb >> bitShift
+            let mut lowPart: Int = 0
+            if i + 1 < n {
+                let nextLimb = self.limbs.get(i + 1) || 0
+                lowPart = (nextLimb << (32 - bitShift)) & mask32
+            }
+            out.push(hiPart | lowPart)
+            i = i + 1
+        }
+    }
+    Nat { limbs: trim(&out) }
+}
+
+pub pure fn Nat.toHex(self) -> String {
+    if self.isZero() {
+        return "0"
+    }
+    let mut out = ""
+    let mut i = self.limbs.len()
+    let mut first = true
+    for i > 0 {
+        i = i - 1
+        let limb = (self.limbs.get(i) || 0).toU64() || 0
+        // The most significant limb keeps no leading zeroes; the rest are a
+        // fixed eight digits so the limbs concatenate without losing a nibble.
+        let width: usize = if first {
+            0
+        } else {
+            8
+        }
+        out = out.concat(fmt.hex(limb, width))
+        first = false
+    }
+    out
+}
+
+pub pure fn Nat.fromHex(text: String) -> Nat? {
+    let bytes = text.toBytes()
+    let n = bytes.len()
+    if n == 0 {
+        return None
+    }
+    let mut limbs: Array[Int] = Array.empty()
+    let mut i: usize = n
+    for i > 0 {
+        let start = if i >= 8 {
+            i - 8
+        } else {
+            0
+        }
+        let mut limb: Int = 0
+        let mut j = start
+        for j < i {
+            let d = nibbleValue(bytes.get(j) || 0) || return None
+            limb = (limb << 4) | d
+            j = j + 1
+        }
+        limbs.push(limb)
+        i = start
+    }
+    Nat { limbs: trim(&limbs) }
+}
+
+pub pure fn Nat.divRem(self, divisor: &Nat) -> DivRem {
+    test.assert(!divisor.isZero(), "Nat.divRem: division by zero")
+    if self.compare(divisor) is Ordering.Less {
+        return DivRem {
+            quotient: Nat.zero()
+            remainder: Nat { limbs: self.limbs.clone() }
+        }
+    }
+    let bits = self.bitLen()
+    let mut qLimbs: Array[Int] = Array.fill[Int](0, self.limbs.len())
+    let mut rem = Nat.zero()
+    let oneNat = Nat.fromInt(1)
+    let mut i: usize = bits
+    for i > 0 {
+        i = i - 1
+        rem = rem.shl(1)
+        if self.bitAt(i) {
+            rem = rem.add(&oneNat)
+        }
+        if rem.compare(divisor) is Ordering.Less {} else {
+            // quotient bit stays 0
+            rem = rem.sub(divisor)
+            let limbIdx = i / 32
+            let bitIdx = i % 32
+            let cur = qLimbs.get(limbIdx) || 0
+            qLimbs[limbIdx] = cur | (one << bitIdx)
+        }
+    }
+    DivRem {
+        quotient: Nat { limbs: trim(&qLimbs) }
+        remainder: rem
+    }
+}
+
+fn trim(limbs: &Array[Int]) -> Array[Int] {
+    let mut n = limbs.len()
+    for n > 0 && (limbs.get(n - 1) || 0) == 0 {
+        n = n - 1
+    }
+    let mut out: Array[Int] = Array.empty()
+    let mut i: usize = 0
+    for i < n {
+        out.push(limbs.get(i) || 0)
+        i = i + 1
+    }
+    out
+}
+
+fn Nat.bitLen(self) -> usize {
+    if self.isZero() {
+        return 0
+    }
+    let top = self.limbs.get(self.limbs.len() - 1) || 0
+    (self.limbs.len() - 1) * 32 + bitLength32(top)
+}
+
+fn bitLength32(v: Int) -> usize {
+    let mut n: usize = 0
+    let mut x = v
+    for x > 0 {
+        n = n + 1
+        x = x >> 1
+    }
+    n
+}
+
+fn Nat.bitAt(self, i: usize) -> Bool {
+    let limbIdx = i / 32
+    let bitIdx = i % 32
+    let limb = self.limbs.get(limbIdx) || 0
+    ((limb >> bitIdx) & 1) == 1
+}
+
+fn nibbleValue(c: u8) -> Int? {
+    let v = c.toInt()
+    if v >= 48 && v <= 57 {
+        return v - 48
+    }
+    if v >= 97 && v <= 102 {
+        return v - 87
+    }
+    if v >= 65 && v <= 70 {
+        return v - 55
+    }
+    None
+}

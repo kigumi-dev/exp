@@ -1,0 +1,24 @@
+import test from std/test
+
+test "up and down move by a positive count" {
+    test.expectEq(up(3), "\u{1b}[3A")?
+    test.expectEq(down(2), "\u{1b}[2B")?
+}
+
+test "up and down do nothing for zero or less" {
+    test.expectEq(up(0), "")?
+    test.expectEq(down(0), "")?
+    test.expectEq(up(-1), "")?
+    test.expectEq(down(-4), "")?
+}
+
+test "setTitle wraps a plain title in osc 2" {
+    test.expectEq(setTitle("hello"), "\u{1b}]2;hello\u{7}")?
+    test.expectEq(setTitle("あい"), "\u{1b}]2;あい\u{7}")?
+}
+
+test "setTitle drops control characters so the sequence cannot end early" {
+    test.expectEq(setTitle("a\u{7}\u{1b}[2J"), "\u{1b}]2;a[2J\u{7}")?
+    test.expectEq(setTitle("a\u{1b}\\b"), "\u{1b}]2;a\\b\u{7}")?
+    test.expectEq(setTitle("a\u{9c}b\u{7f}c\nd"), "\u{1b}]2;abcd\u{7}")?
+}

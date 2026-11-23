@@ -1,0 +1,92 @@
+import text from std/text
+
+/// A key press decoded from the terminal's byte stream.
+pub type Key = {
+    pub code Code
+    pub ctrl Bool
+    pub alt Bool
+    pub shift Bool
+}
+
+/// Which key was pressed. `Char` carries the literal rune for printable keys.
+pub type Code =
+    | Rune(c: Char)
+    | Enter
+    | Tab
+    | Backspace
+    | Escape
+    | Space
+    | Up
+    | Down
+    | Right
+    | Left
+    | Home
+    | End
+    | PageUp
+    | PageDown
+    | Delete
+    | Insert
+    | Func(n: Int)
+    | Unknown
+
+/// One decoded terminal input event.
+pub type Event =
+    | KeyPress(key: Key)
+    | Paste(text: String)
+
+pub pure fn plain(code: Code) -> Key {
+    Key {
+        code: code
+        ctrl: false
+        alt: false
+        shift: false
+    }
+}
+
+pub pure fn withCtrl(code: Code) -> Key {
+    Key {
+        code: code
+        ctrl: true
+        alt: false
+        shift: false
+    }
+}
+
+/// The name of a key, in the spelling used to match shortcuts:
+/// `"ctrl+c"`, `"alt+left"`, `"enter"`, `"a"`.
+pub pure fn Key.name(self) -> String {
+    let mut out = ""
+    if self.ctrl {
+        out = out.concat("ctrl+")
+    }
+    if self.alt {
+        out = out.concat("alt+")
+    }
+    if self.shift {
+        out = out.concat("shift+")
+    }
+    out.concat(codeName(self.code))
+}
+
+pure fn codeName(code: Code) -> String {
+    match code {
+        Rune(c) -> text.fromChar(c)
+        Enter -> "enter"
+        Tab -> "tab"
+        Backspace -> "backspace"
+        Escape -> "esc"
+        Space -> "space"
+        Up -> "up"
+        Down -> "down"
+        Right -> "right"
+        Left -> "left"
+        Home -> "home"
+        End -> "end"
+        PageUp -> "pgup"
+        PageDown -> "pgdown"
+        Delete -> "delete"
+        Insert -> "insert"
+        Func(n) -> "f${n}"
+        Unknown -> "unknown"
+    }
+}

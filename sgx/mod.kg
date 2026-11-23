@@ -1,0 +1,17 @@
+Module {
+    name: "github.com/kigumi-dev/exp/sgx"
+    kigumi: "0.1"
+}
+
+Require {
+    name: "github.com/kigumi-dev/exp/crypto"
+    version: "v0.1.0"
+}
+
+Source { c: "trts/libc" }
+
+Source { asm: "trts/native" }
+
+Source { c: "host/native" }
+
+Source { asm: "host/native" }

@@ -1,0 +1,54 @@
+import hex from std/encoding/hex
+import sgx from github.com/kigumi-dev/exp/sgx/attr
+import enclave from github.com/kigumi-dev/exp/sgx/enclave
+import seal from github.com/kigumi-dev/exp/sgx/seal
+import wire from github.com/kigumi-dev/exp/sgx/wire
+
+/// Records and ADTs cross the boundary as themselves; no EDL, no lengths, no direction markers.
+pub type Order = {
+    pub id Int
+    pub items Array[String]
+    pub note String?
+}
+
+pub type ShopError = Unknown(id: Int) | TooLarge(items: usize)
+
+pub type State = {
+    pub rt enclave.Runtime
+}
+
+@sgx.init
+pub fn init(rt: enclave.Runtime) -> State! {
+    State { rt: rt }
+}
+
+/// The application's own error type reaches the host intact.
+@sgx.ecall
+pub fn place(state: &State, order: Order) -> Result[Int, ShopError] {
+    if order.items.len() > 3 {
+        fail ShopError.TooLarge(order.items.len())
+    }
+    if order.id < 0 {
+        fail ShopError.Unknown(order.id)
+    }
+    order.id * 2
+}
+
+/// What the CPU says this enclave is (a fixed fake value under the simulation backend).
+@sgx.ecall
+pub fn whoAmI(state: &State) -> String! {
+    let me = state.rt.identity() || (f) => fail wire.Failure { text: f.message() }
+    "${hex.encode(me.mrEnclave)} debug=${me.debug} simulated=${me.simulated}"
+}
+
+/// Sealed data is opaque to the host and opens only inside this enclave.
+@sgx.ecall
+pub fn sealNote(state: &State, text: String) -> Bytes! {
+    seal.withUniqueKey(state.rt, text.toBytes(), "note".toBytes()) || (e) => fail wire.Failure { text: e.message() }
+}
+
+@sgx.ecall
+pub fn openNote(state: &State, blob: Bytes) -> String! {
+    let opened = seal.unseal(state.rt, blob) || (e) => fail wire.Failure { text: e.message() }
+    String.fromBytes(opened.plaintext)
+}

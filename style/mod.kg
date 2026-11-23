@@ -1,0 +1,9 @@
+Module {
+    name: "github.com/kigumi-dev/exp/style"
+    kigumi: "0.1"
+}
+
+Require {
+    name: "github.com/kigumi-dev/exp/ansi"
+    version: "v0.1.0"
+}

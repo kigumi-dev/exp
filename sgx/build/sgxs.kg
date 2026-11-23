@@ -1,0 +1,84 @@
+import sha256 from github.com/kigumi-dev/exp/crypto/sha256
+import bytes from github.com/kigumi-dev/exp/sgx/bytes
+import isa from github.com/kigumi-dev/exp/sgx/isa
+
+/// SGXS: the stream of ECREATE / EADD / EEXTEND records whose SHA-256 is MRENCLAVE.
+pub const tagEcreate: Int = 0x0045544145524345
+
+pub const tagEadd: Int = 0x0000000044444145
+pub const tagEextend: Int = 0x00444E4554584545
+
+const chunk: usize = 256
+
+pub fn encode(image: &Image) -> Bytes {
+    let mut b = bytes.Buf.new()
+    b.le(tagEcreate, 8)
+    b.le(image.ssaFrameSize, 4)
+    b.le(image.size.toInt() || 0, 8)
+    b.zeros(44)
+    for pg in image.pages {
+        b.le(tagEadd, 8)
+        b.le(pg.offset.toInt() || 0, 8)
+        b.le(pg.flags, 8)
+        b.zeros(40)
+        let mut off: usize = 0
+        for off < isa.pageSize {
+            b.le(tagEextend, 8)
+            b.le((pg.offset + off).toInt() || 0, 8)
+            b.zeros(48)
+            b.bytes(slice(pg.data, off, chunk))
+            off = off + chunk
+        }
+    }
+    b.finish()
+}
+
+/// MRENCLAVE of a stream.
+pub fn measure(sgxs: Bytes) -> Bytes {
+    sha256.sumFast(sgxs)
+}
+
+pub type Block = Ecreate(ssaFrameSize: Int, size: usize) | Eadd(offset: usize, flags: Int, data: Bytes, measured: Bool)
+
+/// Splits a stream into pages, checking the canonical form the loader relies on: ECREATE first,
+/// page-aligned increasing offsets, and either no EEXTEND or the whole page after each EADD.
+pub fn decode(sgxs: Bytes) -> Result[Array[Block], Failure] {
+    let mut blocks: Array[Block] = Array.empty()
+    if sgxs.len() < 64 || bytes.le(sgxs, 0, 8) != tagEcreate {
+        fail failure("stream does not start with ECREATE")
+    }
+    blocks.push(Block.Ecreate(bytes.le(sgxs, 8, 4), usizeValue(bytes.leU64(sgxs, 12, 8))?))
+    let mut pos: usize = 64
+    let mut last: Int = -1
+    for pos < sgxs.len() {
+        if sgxs.len() - pos < 64 || bytes.le(sgxs, pos, 8) != tagEadd {
+            fail failure("expected EADD at ${pos}")
+        }
+        let offset = usizeValue(bytes.leU64(sgxs, pos + 8, 8))?
+        let flags = (bytes.leU64(sgxs, pos + 16, 8) || fail failure("EADD flags are missing")).toInt() || fail failure("EADD flags do not fit Int")
+        let offsetInt = offset.toInt() || fail failure("EADD offset ${offset} does not fit Int")
+        if offset % isa.pageSize != 0 || offsetInt <= last {
+            fail failure("EADD offset ${offset} is not aligned and increasing")
+        }
+        last = offsetInt
+        pos = pos + 64
+        let mut data = bytes.Buf.new()
+        let mut n: usize = 0
+        for pos + 64 <= sgxs.len() && bytes.le(sgxs, pos, 8) == tagEextend {
+            if usizeValue(bytes.leU64(sgxs, pos + 8, 8))? != offset + n * chunk || sgxs.len() - pos < 64 + chunk {
+                fail failure("EEXTEND out of order at ${pos}")
+            }
+            data.bytes(slice(sgxs, pos + 64, chunk))
+            pos = pos + 64 + chunk
+            n = n + 1
+        }
+        if n != 0 && n != isa.pageSize / chunk {
+            fail failure("isa.pageSize at ${offset} is partially measured")
+        }
+        if n == 0 {
+            data.zeros(isa.pageSize)
+        }
+        blocks.push(Block.Eadd(offset, flags, data.finish(), n != 0))
+    }
+    blocks
+}

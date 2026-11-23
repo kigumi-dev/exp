@@ -1,0 +1,20 @@
+import sgx from github.com/kigumi-dev/exp/sgx/attr
+import enclave from github.com/kigumi-dev/exp/sgx/enclave
+import outside from hellosgx/enclave/outside
+
+/// State kept inside the enclave across ecalls.
+pub type State = {
+    pub rt enclave.Runtime
+}
+
+@sgx.init
+pub fn init(rt: enclave.Runtime) -> State! {
+    State { rt: rt }
+}
+
+/// Prints through the host and returns the number helloSGX returns.
+@sgx.ecall
+pub fn test(state: &State, message: String) -> Int! {
+    outside.printLine(state.rt, message)?
+    31337
+}

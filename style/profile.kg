@@ -1,0 +1,26 @@
+import os from std/os
+
+/// What the terminal can show, read from the environment the way the common
+/// tools do: `NO_COLOR` wins, then `COLORTERM`, then `TERM`.
+pub fn detect(host: os.Host) -> Profile {
+    profileFor(host.env("NO_COLOR") || "", host.env("COLORTERM") || "", host.env("TERM") || "")
+}
+
+/// `detect` without the environment, so the precedence can be tested. An unset
+/// variable and an empty one are the same thing here: `NO_COLOR=` does not
+/// disable colour, which is what the NO_COLOR convention asks for.
+pub pure fn profileFor(noColor: String, colorterm: String, term: String) -> Profile {
+    if noColor.len() > 0 {
+        return Profile.NoColor
+    }
+    if term == "" || term == "dumb" {
+        return Profile.NoColor
+    }
+    if colorterm == "truecolor" || colorterm == "24bit" {
+        return Profile.TrueColor
+    }
+    if term.contains("256color") {
+        return Profile.Indexed256
+    }
+    Profile.Basic16
+}

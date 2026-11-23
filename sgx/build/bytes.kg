@@ -1,0 +1,52 @@
+import fs from std/fs
+
+/// Tool-side byte work. The shared helpers live in `sgx/bytes`; this file adds only the failure
+/// type and the patch used when a header field is filled in after the fact.
+pub type Failure = {
+    pub text String
+}
+
+pub fn Failure.message(self) -> String {
+    self.text
+}
+
+pub pure fn failure(text: String) -> Failure {
+    Failure { text: text }
+}
+
+/// `len` bytes from `off`; a range past the end is cut short.
+/// Why not `sgx/bytes.slice`: identical today, but this one is on the path that handles whole
+/// SGXS images, so it stays where a future fast path would go.
+pub pure fn slice(data: Bytes, off: usize, len: usize) -> Bytes {
+    if off >= data.len() {
+        return "".toBytes()
+    }
+    let end = if off + len > data.len() {
+        data.len()
+    } else {
+        off + len
+    }
+    data.slice(off, end) || "".toBytes()
+}
+
+/// Copy of `data` with `value` written at `off`; the result keeps the length of `data`.
+pub pure fn patch(data: Bytes, off: usize, value: Bytes) -> Bytes {
+    let tail = off + value.len()
+    slice(data, 0, off).concat(value).concat(slice(data, tail, data.len() - tail))
+}
+
+/// Writes `data` to `path`, looping over short writes, and reports a failure to flush.
+/// Why not `io.writeAll`: it takes the writer by value, so `File.close` cannot run afterwards
+/// and a flush error would be lost.
+pub fn writeFile(files: fs.Files, path: fs.Path, data: Bytes) -> Void! {
+    let mut file = files.create(path)?
+    let mut off: usize = 0
+    for off < data.len() {
+        let n = file.write(slice(data, off, data.len() - off))?
+        if n == 0 {
+            fail failure("short write to ${path.toString()}")
+        }
+        off = off + n
+    }
+    file.close()
+}

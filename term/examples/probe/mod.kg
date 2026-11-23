@@ -1,0 +1,12 @@
+Module {
+    name: "github.com/kigumi-dev/exp/term/examples/probe"
+    kigumi: "0.1"
+    zig: "0.17.0"
+}
+
+Require {
+    name: "github.com/kigumi-dev/exp/term"
+    version: "v0.1.0"
+}
+
+Source { c: "native" }

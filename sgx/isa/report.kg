@@ -1,0 +1,23 @@
+import aes from github.com/kigumi-dev/exp/crypto/aes
+import cmac from github.com/kigumi-dev/exp/crypto/cmac
+import bytes from github.com/kigumi-dev/exp/sgx/bytes
+
+/// KEYREQUEST for the report key of `report` (its own KEYID; the CPUSVN and ISVSVN come from the report).
+pub fn reportKeyRequest(report: Bytes) -> Bytes {
+    let mut b = bytes.Buf.new()
+    b.le(keyNameReport, 2)
+    b.le(0, 2)
+    b.bytes(bytes.slice(report, reportIsvSvn, 2))
+    b.le(0, 2)
+    b.bytes(bytes.slice(report, reportCpuSvn, 16))
+    b.zeros(16)
+    b.bytes(bytes.slice(report, reportKeyId, 32))
+    b.padTo(sizeKeyRequest)
+    b.finish()
+}
+
+/// MAC of the first 384 bytes of a REPORT under the report key: AES-128-CMAC, as EREPORT computes it.
+pub fn reportMacOf(key: Bytes, body: Bytes) -> Bytes {
+    let k = aes.expand(key) || return bytes.zeros(16)
+    cmac.sum(&k, body)
+}

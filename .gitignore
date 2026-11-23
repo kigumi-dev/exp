@@ -1,0 +1,14 @@
+# どこに出ても commit しないもの
+*.o
+*.a
+*.elf
+*.so
+
+# 鍵
+*.pem
+
+# ビルド成果物
+a.out
+a.out.kgabi.json
+__pycache__/
+*.pyc

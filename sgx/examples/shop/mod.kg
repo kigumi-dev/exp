@@ -1,0 +1,14 @@
+Module {
+    name: "shopsgx"
+    kigumi: "0.1"
+}
+
+Require {
+    name: "github.com/kigumi-dev/exp/sgx"
+    version: "v0.1.0"
+}
+
+Require {
+    name: "github.com/kigumi-dev/exp/crypto"
+    version: "v0.1.0"
+}

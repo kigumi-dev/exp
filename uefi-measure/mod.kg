@@ -1,0 +1,8 @@
+Module {
+    name: "uefimeasure"
+    kigumi: "0.1"
+}
+
+Embedder { symbol: "kg_image_base" }
+Embedder { symbol: "kg_image_size" }
+Embedder { symbol: "kg_image_addr" }

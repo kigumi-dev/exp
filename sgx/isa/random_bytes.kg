@@ -1,0 +1,15 @@
+fn randomBytesWith(n: usize, next: fn() -> u64?) -> Bytes? {
+    let mut out = Array.empty[u8]()
+    for out.len() < n {
+        let word = next() || return None
+        let count = if n - out.len() < 8 {
+            n - out.len()
+        } else {
+            8
+        }
+        for i in 0..count {
+            out.push((word >> (i * 8)).truncate[u8]())
+        }
+    }
+    Some(Bytes.fromArray(&out))
+}

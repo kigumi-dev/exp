@@ -1,0 +1,38 @@
+import test from std/test
+import enclave from github.com/kigumi-dev/exp/sgx/enclave
+import wire from github.com/kigumi-dev/exp/sgx/wire
+
+fn runtime() -> enclave.Runtime {
+    enclave.Runtime.new(true, (id: Int, msg: Bytes) => Err(wire.Fault.Unknown(id)))
+}
+
+test "seal and unseal round trip" {
+    let rt = runtime()
+    let blob = withUniqueKey(rt, "secret".toBytes(), "label".toBytes())?
+    test.expectEq(blob.len(), 560 + 6 + 5)?
+    let back = unseal(rt, blob)?
+    test.expectEq(String.fromBytes(back.plaintext)?, "secret")?
+    test.expectEq(String.fromBytes(back.aad)?, "label")?
+}
+
+test "a modified blob does not open" {
+    let rt = runtime()
+    let blob = withProductKey(rt, "secret".toBytes(), "".toBytes())?
+    let mut bad: Array[u8] = Array.empty()
+    let mut i: usize = 0
+    for i < blob.len() {
+        let b = blob.get(i) || 0
+        bad.push(if i == 560 {
+            b ^ 1
+        } else {
+            b
+        })
+        i = i + 1
+    }
+    let r = unseal(rt, Bytes.fromArray(&bad))
+    let failed = match r {
+        Ok(_) -> false
+        Err(_) -> true
+    }
+    test.expectEq(failed, true)?
+}

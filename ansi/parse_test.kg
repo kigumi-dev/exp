@@ -1,0 +1,456 @@
+import array from std/array
+import test from std/test
+
+fn only(input: String) -> Key! {
+    let d = decode(&input.toBytes())
+    if d.events.len() != 1 {
+        fail test.failure("expected 1 event, got ${d.events.len()}")
+    }
+    if d.events.first() is Some(KeyPress(k)) {
+        return Ok(k)
+    }
+    fail test.failure("expected a key press")
+}
+
+fn nameOf(input: String) -> String! {
+    let k = only(input)?
+    Ok(k.name())
+}
+
+test "printable ascii" {
+    test.expectEq(nameOf("a")?, "a")?
+    test.expectEq(nameOf("Z")?, "Z")?
+    test.expectEq(nameOf(" ")?, "space")?
+}
+
+test "control keys" {
+    test.expectEq(nameOf("\r")?, "enter")?
+    test.expectEq(nameOf("\n")?, "enter")?
+    test.expectEq(nameOf("\t")?, "tab")?
+    test.expectEq(nameOf("\u{7f}")?, "backspace")?
+}
+
+test "ctrl combinations" {
+    test.expectEq(nameOf("\u{3}")?, "ctrl+c")?
+    test.expectEq(nameOf("\u{1}")?, "ctrl+a")?
+    test.expectEq(nameOf("\u{1a}")?, "ctrl+z")?
+}
+
+test "arrows via csi" {
+    test.expectEq(nameOf("\u{1b}[A")?, "up")?
+    test.expectEq(nameOf("\u{1b}[B")?, "down")?
+    test.expectEq(nameOf("\u{1b}[C")?, "right")?
+    test.expectEq(nameOf("\u{1b}[D")?, "left")?
+}
+
+test "8-bit C1 introduces CSI and OSC" {
+    let csi = decode(&Bytes.fromArray(&Array.of(0x9b, 0x41)))
+    test.expectEq(csi.events.len(), 1)?
+    if csi.events.first() is Some(KeyPress(k)) {
+        test.expectEq(k.name(), "up")?
+    } else {
+        fail test.failure("C1 CSI did not produce a key")
+    }
+    let oscBytes = Bytes.fromArray(&Array.of(0x9d, 0x30, 0x3b, 0x78, 0x07))
+    let osc = decode(&oscBytes)
+    test.expectEq(osc.events.len(), 0)?
+    test.expectEq(osc.used, oscBytes.len())?
+}
+
+test "arrows via ss3" {
+    test.expectEq(nameOf("\u{1b}OA")?, "up")?
+    test.expectEq(nameOf("\u{1b}OD")?, "left")?
+}
+
+test "modified arrows" {
+    test.expectEq(nameOf("\u{1b}[1;5C")?, "ctrl+right")?
+    test.expectEq(nameOf("\u{1b}[1;2D")?, "shift+left")?
+    test.expectEq(nameOf("\u{1b}[1;3A")?, "alt+up")?
+}
+
+test "navigation keys" {
+    test.expectEq(nameOf("\u{1b}[3~")?, "delete")?
+    test.expectEq(nameOf("\u{1b}[5~")?, "pgup")?
+    test.expectEq(nameOf("\u{1b}[6~")?, "pgdown")?
+    test.expectEq(nameOf("\u{1b}[2~")?, "insert")?
+}
+
+test "function keys" {
+    test.expectEq(nameOf("\u{1b}OP")?, "f1")?
+    test.expectEq(nameOf("\u{1b}[15~")?, "f5")?
+    test.expectEq(nameOf("\u{1b}[21~")?, "f10")?
+}
+
+test "bare escape is held by decode and resolved by flush" {
+    let d = decode(&"\u{1b}".toBytes())
+    test.expectEq(d.events.len(), 0)?
+    test.expectEq(d.used, 0)?
+    let f = flush(&"\u{1b}".toBytes())
+    test.expectEq(describe(&f.events), "esc")?
+    test.expectEq(f.used, 1)?
+}
+
+test "alt plus letter" {
+    test.expectEq(nameOf("\u{1b}x")?, "alt+x")?
+}
+
+test "utf-8 is decoded as one key" {
+    test.expectEq(nameOf("あ")?, "あ")?
+    test.expectEq(nameOf("é")?, "é")?
+}
+
+test "several keys in one read" {
+    let d = decode(&"abc".toBytes())
+    test.expectEq(d.events.len(), 3)?
+    test.expectEq(d.used, 3)?
+}
+
+test "a partial sequence is left for the next read" {
+    let d = decode(&"a\u{1b}[".toBytes())
+    test.expectEq(d.events.len(), 1)?
+    test.expectEq(d.used, 1)?
+}
+
+test "a partial utf-8 rune is left for the next read" {
+    let whole = "あ".toBytes()
+    let mut head = Array.empty[u8]()
+    head.push(whole.get(0) || 0)
+    let d = decode(&Bytes.fromArray(&head))
+    test.expectEq(d.events.len(), 0)?
+    test.expectEq(d.used, 0)?
+}
+
+fn pasted(input: String) -> String! {
+    let d = decode(&input.toBytes())
+    if d.events.first() is Some(Event.Paste(t)) {
+        return Ok(t)
+    }
+    fail test.failure("expected a paste event, got ${d.events.len()} event(s)")
+}
+
+test "a bracketed paste arrives as one event" {
+    test.expectEq(pasted("\u{1b}[200~hello\u{1b}[201~")?, "hello")?
+}
+
+test "paste content is literal, not decoded as keys" {
+    // A newline and an escape inside the payload stay in the payload.
+    test.expectEq(pasted("\u{1b}[200~a\nb\u{1b}[201~")?, "a\nb")?
+    test.expectEq(pasted("\u{1b}[200~\u{1b}[A\u{1b}[201~")?, "\u{1b}[A")?
+}
+
+test "an empty paste is still one event" {
+    test.expectEq(pasted("\u{1b}[200~\u{1b}[201~")?, "")?
+}
+
+test "utf-8 survives a paste" {
+    test.expectEq(pasted("\u{1b}[200~あい\u{1b}[201~")?, "あい")?
+}
+
+test "an unterminated paste is held for the next read" {
+    let d = decode(&"\u{1b}[200~partial".toBytes())
+    test.expectEq(d.events.len(), 0)?
+    test.expectEq(d.used, 0)?
+}
+
+test "a paste sits between ordinary keys" {
+    let d = decode(&"a\u{1b}[200~mid\u{1b}[201~b".toBytes())
+    test.expectEq(d.events.len(), 3)?
+    test.expectEq(d.events.with(1, (e: &Event) => e is Event.Paste(_)) is Some(true), true)?
+}
+
+test "the paste markers no longer decode as unknown keys" {
+    let d = decode(&"\u{1b}[200~x\u{1b}[201~".toBytes())
+    test.expectEq(d.events.len(), 1)?
+}
+
+test "back-tab arrives as shift+tab" {
+    // `esc [ Z` is the only way a terminal reports shift+tab, so without it
+    // the whole backwards half of a focus ring is unreachable.
+    test.expectEq(nameOf("\u{1b}[Z")?, "shift+tab")?
+}
+
+fn bytesOf(items: Array[u8]) -> Bytes {
+    Bytes.fromArray(&items)
+}
+
+fn describe(events: &Array[Event]) -> String {
+    let mut names = Array.empty[String]()
+    for e in events {
+        match e {
+            Event.KeyPress(k) -> names.push(k.name())
+            Event.Paste(t) -> names.push("paste(${t})")
+        }
+    }
+    array.join(&names, ",")
+}
+
+fn names(input: Bytes) -> String {
+    describe(&decode(&input).events)
+}
+
+fn namesOf(input: String) -> String {
+    names(input.toBytes())
+}
+
+test "c0 bytes outside a-z name the key they are the control form of" {
+    test.expectEq(nameOf("\u{0}")?, "ctrl+@")?
+    test.expectEq(nameOf("\u{1c}")?, "ctrl+\\")?
+    test.expectEq(nameOf("\u{1d}")?, "ctrl+]")?
+    test.expectEq(nameOf("\u{1e}")?, "ctrl+^")?
+    test.expectEq(nameOf("\u{1f}")?, "ctrl+_")?
+}
+
+test "no key name carries a raw control byte" {
+    let mut b: u8 = 0
+    for b < 0x20 {
+        if b != 0x1b {
+            let d = decode(&bytesOf(Array.of[u8](b)))
+            if d.events.first() is Some(Event.KeyPress(k)) {
+                let n = k.name()
+                test.expectEq(n.contains("\u{7f}"), false)?
+            }
+        }
+        b = b + 1
+    }
+}
+
+test "an invalid byte costs only itself" {
+    let d = decode(&bytesOf(Array.of[u8](0xff, 0x61, 0x62, 0x63, 0x64)))
+    test.expectEq(describe(&d.events), "a,b,c,d")?
+    test.expectEq(d.used, 5)?
+    test.expectEq(names(bytesOf(Array.of[u8](0x80, 0x61, 0x62))), "a,b")?
+    test.expectEq(names(bytesOf(Array.of[u8](0xc0, 0x80, 0x61))), "a")?
+}
+
+test "an invalid byte does not swallow a following escape sequence" {
+    test.expectEq(names(bytesOf(Array.of[u8](0xff, 0x1b, 0x5b, 0x41))), "up")?
+}
+
+test "a lead byte followed by a non-continuation keeps the next key" {
+    test.expectEq(names(bytesOf(Array.of[u8](0xe3, 0x61))), "a")?
+    test.expectEq(names(bytesOf(Array.of[u8](0xe0, 0x80, 0x80, 0x61))), "a")?
+}
+
+test "a stray continuation byte at the end is consumed, not held" {
+    let d = decode(&bytesOf(Array.of[u8](0x80)))
+    test.expectEq(d.events.len(), 0)?
+    test.expectEq(d.used, 1)?
+}
+
+test "flush drops a truncated rune" {
+    let d = flush(&bytesOf(Array.of[u8](0x61, 0xe3, 0x81)))
+    test.expectEq(describe(&d.events), "a")?
+    test.expectEq(d.used, 3)?
+}
+
+test "an escape split from its sequence is not an esc key" {
+    let first = decode(&"\u{1b}".toBytes())
+    test.expectEq(first.used, 0)?
+    test.expectEq(namesOf("\u{1b}[A"), "up")?
+    test.expectEq(namesOf("\u{1b}OA"), "up")?
+    test.expectEq(namesOf("\u{1b}\u{1b}[A"), "alt+up")?
+}
+
+test "a long run of escapes decodes without recursing" {
+    let d = decode(&Bytes.fill(0x1b, 20000))
+    test.expectEq(d.events.len(), 9999)?
+    test.expectEq(d.used, 19998)?
+    let odd = decode(&Bytes.fill(0x1b, 20001))
+    test.expectEq(odd.events.len(), 10000)?
+    test.expectEq(odd.used, 20000)?
+    let done = flush(&Bytes.fill(0x1b, 20001))
+    test.expectEq(done.events.len(), 10001)?
+    test.expectEq(done.used, 20001)?
+}
+
+test "escape then escape is alt+esc" {
+    test.expectEq(describe(&flush(&"\u{1b}\u{1b}".toBytes()).events), "alt+esc")?
+    test.expectEq(namesOf("\u{1b}\u{1b}\u{1b}\u{1b}"), "alt+esc")?
+    test.expectEq(describe(&flush(&"\u{1b}\u{1b}\u{1b}\u{1b}".toBytes()).events), "alt+esc,alt+esc")?
+}
+
+test "flush reads an unfinished sequence as keys" {
+    test.expectEq(describe(&flush(&"\u{1b}[".toBytes()).events), "alt+[")?
+    test.expectEq(describe(&flush(&"\u{1b}O".toBytes()).events), "alt+O")?
+    test.expectEq(describe(&flush(&"\u{1b}[1;".toBytes()).events), "alt+[,1,;")?
+}
+
+test "flush of complete input matches decode" {
+    test.expectEq(describe(&flush(&"ab\u{1b}[A".toBytes()).events), "a,b,up")?
+}
+
+test "flush delivers an unterminated paste instead of wedging" {
+    let d = flush(&"\u{1b}[200~partial".toBytes())
+    test.expectEq(describe(&d.events), "paste(partial)")?
+    test.expectEq(d.used, 13)?
+    test.expectEq(describe(&flush(&"\u{1b}[200~q".toBytes()).events), "paste(q)")?
+}
+
+test "a paste that never closes is delivered once it passes the hold limit" {
+    let big = "\u{1b}[200~".toBytes().concat(Bytes.fill(0x61, 262145))
+    let d = decode(&big)
+    test.expectEq(d.events.len(), 1)?
+    test.expectEq(d.used, big.len())?
+}
+
+test "an osc reply is not typed as keys" {
+    test.expectEq(namesOf("\u{1b}]11;rgb:1/2/3\u{7}"), "")?
+    test.expectEq(namesOf("\u{1b}]11;rgb:1/2/3\u{1b}\\"), "")?
+    test.expectEq(namesOf("\u{1b}]11;rgb:1/2/3\u{7}a"), "a")?
+    test.expectEq(namesOf("a\u{1b}]52;c;aGk=\u{7}b"), "a,b")?
+}
+
+test "an unfinished osc reply is held, then dropped by flush" {
+    let d = decode(&"\u{1b}]11;rgb:1".toBytes())
+    test.expectEq(d.events.len(), 0)?
+    test.expectEq(d.used, 0)?
+    let f = flush(&"\u{1b}]11;rgb:1".toBytes())
+    test.expectEq(f.events.len(), 0)?
+    test.expectEq(f.used, 10)?
+}
+
+test "an osc string that never ends is dropped once it passes the hold limit" {
+    let big = "\u{1b}]11;".toBytes().concat(Bytes.fill(0x61, 262145))
+    let d = decode(&big)
+    test.expectEq(d.events.len(), 0)?
+    test.expectEq(d.used, big.len())?
+}
+
+test "esc ] without a reply shape is alt+]" {
+    test.expectEq(namesOf("\u{1b}]x"), "alt+],x")?
+    test.expectEq(namesOf("\u{1b}]"), "")?
+    test.expectEq(describe(&flush(&"\u{1b}]".toBytes()).events), "alt+]")?
+}
+
+test "terminal reports are not key presses" {
+    test.expectEq(namesOf("\u{1b}[12;40R"), "")?
+    test.expectEq(namesOf("\u{1b}[24;80R"), "")?
+    test.expectEq(namesOf("\u{1b}[1;40R"), "")?
+    test.expectEq(namesOf("\u{1b}[?1;2c"), "")?
+    test.expectEq(namesOf("\u{1b}[>0;276;0c"), "")?
+    test.expectEq(namesOf("\u{1b}[0n"), "")?
+    test.expectEq(namesOf("\u{1b}[201~"), "")?
+    test.expectEq(namesOf("\u{1b}[<0;5;7M"), "")?
+    test.expectEq(namesOf("\u{1b}[?2004;1$y"), "")?
+    test.expectEq(namesOf("\u{1b}[99~"), "")?
+    test.expectEq(namesOf("\u{1b}[P"), "")?
+    test.expectEq(namesOf("\u{1b}[12;40Ra"), "a")?
+}
+
+test "modified function keys use the 1;mod form" {
+    test.expectEq(nameOf("\u{1b}[1;5P")?, "ctrl+f1")?
+    test.expectEq(nameOf("\u{1b}[1;2Q")?, "shift+f2")?
+    test.expectEq(nameOf("\u{1b}[1;3S")?, "alt+f4")?
+    test.expectEq(nameOf("\u{1b}[1;5R")?, "ctrl+f3")?
+    test.expectEq(nameOf("\u{1b}[1;5F")?, "ctrl+end")?
+    test.expectEq(nameOf("\u{1b}[3;5~")?, "ctrl+delete")?
+}
+
+test "a sub-parameter on the modifier is read as its first part" {
+    test.expectEq(nameOf("\u{1b}[1;5:3C")?, "ctrl+right")?
+}
+
+test "a malformed csi is dropped up to the offending byte" {
+    test.expectEq(namesOf("\u{1b}[1\u{3}a"), "ctrl+c,a")?
+    test.expectEq(namesOf("\u{1b}[1\u{1b}[A"), "up")?
+}
+
+test "esc o with a non-final byte is alt+o" {
+    test.expectEq(namesOf("\u{1b}O\u{3}"), "alt+O,ctrl+c")?
+}
+
+fn byteCorpus() -> Array[Bytes] {
+    let mut out = Array.empty[Bytes]()
+    for s in Array.of[String]("a", "ab", "\u{1b}[A", "\u{1b}OA", "\u{1b}OP", "\u{1b}[1;5C", "\u{1b}[1;5:3C", "\u{1b}[15~", "\u{1b}[3;5~", "\u{1b}[Z", "\u{1b}[12;40R", "\u{1b}[?1;2c", "\u{1b}[1;5R", "\u{1b}x", "\u{1b}\u{1b}[A", "\u{1b}\u{1b}\u{1b}", "\u{1b}\u{1b}x", "\u{1b}[200~hi\u{1b}[A\u{1b}[201~", "\u{1b}[200~\u{1b}[201~", "a\u{1b}[200~mid\u{1b}[201~b", "\u{1b}]11;rgb:1/2/3\u{7}", "\u{1b}]11;rgb:1/2/3\u{1b}\\", "\u{1b}]x", "\u{1b}[1\u{3}a", "あい", "a\u{1b}[Ab\u{3}\u{1c}", "\u{1b}O\u{3}", "\u{1b}[", "\u{1b}O", "\u{1b}", "\u{1b}[200~part", "\u{1b}]11;rgb") {
+        out.push(s.toBytes())
+    }
+    out.push(bytesOf(Array.of[u8](0xff, 0x61, 0xe3, 0x81, 0x82, 0x80, 0xe0, 0x80, 0x80, 0x62)))
+    out.push(bytesOf(Array.of[u8](0xf0, 0x9f, 0x98, 0x80, 0x1b, 0xff, 0x61)))
+    out.push(bytesOf(Array.of[u8](0xe3, 0x61, 0xc0, 0x41)))
+    out
+}
+
+fn slice(b: &Bytes, from: usize, to: usize) -> Bytes {
+    b.slice(from, to) || "".toBytes()
+}
+
+fn feedAll(chunks: Array[Bytes], last: Bool) -> String {
+    let mut pending = "".toBytes()
+    let mut seen = Array.empty[String]()
+    for chunk in chunks {
+        pending = pending.concat(chunk)
+        let d = decode(&pending)
+        seen.push(describe(&d.events))
+        pending = slice(&pending, d.used, pending.len())
+    }
+    if last {
+        let d = flush(&pending)
+        seen.push(describe(&d.events))
+        pending = slice(&pending, d.used, pending.len())
+    }
+    let parts = seen.filter((s: &String) => s.len() > 0)
+    "${array.join(&parts, ",")}|${pending.len()}"
+}
+
+fn oneShot(b: &Bytes, last: Bool) -> String {
+    let mut chunks = Array.empty[Bytes]()
+    chunks.push(slice(b, 0, b.len()))
+    feedAll(chunks, last)
+}
+
+fn halves(b: &Bytes, cut: usize) -> Array[Bytes] {
+    let mut chunks = Array.empty[Bytes]()
+    chunks.push(slice(b, 0, cut))
+    chunks.push(slice(b, cut, b.len()))
+    chunks
+}
+
+test "decoding is the same however the input is split in two" {
+    for input in byteCorpus() {
+        let whole = oneShot(&input, false)
+        let wholeFlushed = oneShot(&input, true)
+        let mut cut: usize = 0
+        for cut <= input.len() {
+            test.expectEq(feedAll(halves(&input, cut), false), whole)?
+            test.expectEq(feedAll(halves(&input, cut), true), wholeFlushed)?
+            cut = cut + 1
+        }
+    }
+}
+
+test "decoding is the same however the input is split in three" {
+    for input in byteCorpus() {
+        let whole = oneShot(&input, false)
+        let mut a: usize = 0
+        for a <= input.len() {
+            let mut b = a
+            for b <= input.len() {
+                let mut chunks = Array.empty[Bytes]()
+                chunks.push(slice(&input, 0, a))
+                chunks.push(slice(&input, a, b))
+                chunks.push(slice(&input, b, input.len()))
+                test.expectEq(feedAll(chunks, false), whole)?
+                b = b + 1
+            }
+            a = a + 1
+        }
+    }
+}
+
+test "decoding is the same fed one byte at a time" {
+    for input in byteCorpus() {
+        let mut chunks = Array.empty[Bytes]()
+        let mut i: usize = 0
+        for i < input.len() {
+            chunks.push(slice(&input, i, i + 1))
+            i = i + 1
+        }
+        test.expectEq(feedAll(chunks, false), oneShot(&input, false))?
+    }
+}
+
+test "flush always consumes the whole input" {
+    for input in byteCorpus() {
+        test.expectEq(flush(&input).used, input.len())?
+    }
+}

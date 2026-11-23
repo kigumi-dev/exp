@@ -1,0 +1,54 @@
+/// Metadata items of the SGX boundary; read by `kigumi schema --attr sgx.*` and the sgxgen tool.
+@schema
+pub type Metadata = {
+    pub kind String
+    pub arg String
+}
+
+/// Marks a function of the enclave package as callable from the host (an entry of the fixed ABI).
+pub pure fn ecall() -> Metadata {
+    Metadata {
+        kind: "ecall"
+        arg: ""
+    }
+}
+
+/// Marks an ecall that the host bridge does not expose; only a reentrant ocall may call it.
+pub pure fn private() -> Metadata {
+    Metadata {
+        kind: "private"
+        arg: ""
+    }
+}
+
+/// Marks a function of the host package that the enclave may call while it runs.
+pub pure fn ocall() -> Metadata {
+    Metadata {
+        kind: "ocall"
+        arg: ""
+    }
+}
+
+/// Allows ecalls to enter the enclave again while this ocall runs.
+pub pure fn reentrant() -> Metadata {
+    Metadata {
+        kind: "reentrant"
+        arg: ""
+    }
+}
+
+/// Marks the function that builds the enclave state once, before the first ecall.
+pub pure fn init() -> Metadata {
+    Metadata {
+        kind: "init"
+        arg: ""
+    }
+}
+
+/// Marks the record the host passes to `Enclave.create` and every ocall receives as `&C`.
+pub pure fn hostContext() -> Metadata {
+    Metadata {
+        kind: "hostContext"
+        arg: ""
+    }
+}

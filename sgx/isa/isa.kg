@@ -1,0 +1,105 @@
+/// ENCLU leaf numbers (Intel SDM Vol. 3D).
+pub const leafEreport: Int = 0
+
+pub const leafEgetkey: Int = 1
+pub const leafEenter: Int = 2
+pub const leafEresume: Int = 3
+pub const leafEexit: Int = 4
+pub const leafEaccept: Int = 5
+pub const leafEmodpe: Int = 6
+pub const leafEacceptcopy: Int = 7
+
+/// SECS.ATTRIBUTES bits.
+pub const attrInit: Int = 1
+
+pub const attrDebug: Int = 2
+pub const attrMode64: Int = 4
+pub const attrProvisionKey: Int = 16
+pub const attrEinitTokenKey: Int = 32
+pub const attrKss: Int = 128
+
+/// SECINFO.FLAGS: permissions and page type (type is bits 8..15).
+pub const secinfoR: Int = 1
+
+pub const secinfoW: Int = 2
+pub const secinfoX: Int = 4
+pub const pageSecs: Int = 0
+pub const pageTcs: Int = 256
+pub const pageReg: Int = 512
+pub const pageTrim: Int = 1024
+
+/// KEYREQUEST.KEYNAME and KEYPOLICY.
+pub const keyNameReport: Int = 3
+
+pub const keyNameSeal: Int = 4
+pub const keyPolicyMrEnclave: Int = 1
+pub const keyPolicyMrSigner: Int = 2
+
+/// Sizes of the architectural structures in bytes.
+pub const sizeSecs: usize = 4096
+
+pub const sizeTcs: usize = 4096
+pub const sizeSecInfo: usize = 64
+pub const sizeReport: usize = 432
+pub const sizeTargetInfo: usize = 512
+pub const sizeReportData: usize = 64
+pub const sizeKeyRequest: usize = 512
+pub const sizeKey: usize = 16
+pub const sizeSigstruct: usize = 1808
+pub const pageSize: usize = 4096
+
+/// Byte offsets inside REPORT (sgx_report_t).
+pub const reportCpuSvn: usize = 0
+
+pub const reportMiscSelect: usize = 16
+pub const reportAttributes: usize = 48
+pub const reportMrEnclave: usize = 64
+pub const reportMrSigner: usize = 128
+pub const reportIsvProdId: usize = 256
+pub const reportIsvSvn: usize = 258
+pub const reportData: usize = 320
+pub const reportKeyId: usize = 384
+pub const reportMac: usize = 416
+
+/// Byte offsets inside TARGETINFO.
+pub const targetMrEnclave: usize = 0
+
+pub const targetAttributes: usize = 32
+pub const targetMiscSelect: usize = 52
+
+/// Byte offsets inside KEYREQUEST.
+pub const keyReqKeyName: usize = 0
+
+pub const keyReqKeyPolicy: usize = 2
+pub const keyReqIsvSvn: usize = 4
+pub const keyReqCpuSvn: usize = 8
+pub const keyReqAttributeMask: usize = 24
+pub const keyReqKeyId: usize = 40
+pub const keyReqMiscMask: usize = 72
+
+/// Result of an ENCLU leaf that reports an error code in RAX.
+pub type EncluError = {
+    pub code Int
+}
+
+pub fn EncluError.message(self) -> String {
+    if self.code == codeBadOperand {
+        return "enclu operand has the wrong length"
+    }
+    if self.code == codeNoHeap {
+        return "the enclave heap has no room for the enclu operands"
+    }
+    "enclu failed with code ${self.code}"
+}
+
+/// Negative `EncluError.code` values the wrappers raise before reaching ENCLU, which only
+/// ever returns zero or a positive leaf code.
+pub const codeBadOperand: Int = -1
+
+pub const codeNoHeap: Int = -2
+
+/// Fixed byte strings the simulation backend derives its fake measurements and keys from.
+pub const simMrEnclaveSeed: String = "kigumi-sgx-sim-mrenclave"
+
+pub const simMrSignerSeed: String = "kigumi-sgx-sim-mrsigner"
+pub const simKeySeed: String = "kigumi-sgx-sim-key"

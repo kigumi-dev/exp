@@ -1,0 +1,164 @@
+import array from std/array
+import test from std/test
+
+fn clusters(s: String) -> Array[String] {
+    graphemes(&s)
+}
+
+fn count(s: String) -> usize {
+    clusters(s).len()
+}
+
+/// Every split must be lossless: the pieces join back into the input.
+fn rejoins(s: String) -> Void! {
+    test.expectEq(array.join(&clusters(s), ""), s)?
+}
+
+test "ascii splits one cluster per character" {
+    test.expectEq(count("abc"), 3)?
+    test.expectEq(count(""), 0)?
+    test.expectEq(count(" "), 1)?
+}
+
+test "a combining mark joins its base" {
+    test.expectEq(count("e\u{301}"), 1)?
+    test.expectEq(count("e\u{301}e\u{301}"), 2)?
+    test.expectEq(count("a\u{301}\u{302}\u{303}"), 1)?
+}
+
+test "cr lf is one cluster" {
+    test.expectEq(count("\r\n"), 1)?
+    test.expectEq(count("a\r\nb"), 3)?
+}
+
+test "controls stand alone" {
+    test.expectEq(count("a\u{7}b"), 3)?
+    test.expectEq(count("\n\n"), 2)?
+}
+
+test "a zwj sequence is one cluster" {
+    test.expectEq(count("\u{1f468}\u{200d}\u{1f469}"), 1)?
+    test.expectEq(count("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"), 1)?
+}
+
+test "a zwj with nothing to join does not swallow the next character" {
+    test.expectEq(count("a\u{200d}b"), 2)?
+}
+
+test "an emoji modifier joins its base" {
+    test.expectEq(count("\u{1f44d}\u{1f3fd}"), 1)?
+}
+
+test "a variation selector joins its base" {
+    test.expectEq(count("\u{2764}\u{fe0f}"), 1)?
+}
+
+test "regional indicators pair up" {
+    test.expectEq(count("\u{1f1ef}\u{1f1f5}"), 1)?
+    test.expectEq(count("\u{1f1ef}\u{1f1f5}\u{1f1fa}\u{1f1f8}"), 2)?
+    test.expectEq(count("\u{1f1ef}"), 1)?
+    test.expectEq(count("\u{1f1ef}\u{1f1f5}\u{1f1fa}"), 2)?
+}
+
+test "hangul jamo compose into one cluster" {
+    test.expectEq(count("\u{1100}\u{1161}"), 1)?
+    test.expectEq(count("\u{1100}\u{1161}\u{11a8}"), 1)?
+    test.expectEq(count("가\u{11a8}"), 1)?
+}
+
+test "cjk does not cluster with its neighbour" {
+    test.expectEq(count("あい"), 2)?
+    test.expectEq(count("漢字"), 2)?
+}
+
+test "splitting is lossless" {
+    rejoins("abc")?
+    rejoins("e\u{301}")?
+    rejoins("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}")?
+    rejoins("\u{1f1ef}\u{1f1f5}\u{1f1fa}\u{1f1f8}")?
+    rejoins("a\r\nあ\u{1f44d}\u{1f3fd}b")?
+    rejoins("")?
+}
+
+test "cluster width uses the base character" {
+    test.expectEq(clusterWidth(&"a"), 1)?
+    test.expectEq(clusterWidth(&"あ"), 2)?
+    test.expectEq(clusterWidth(&"e\u{301}"), 1)?
+    test.expectEq(clusterWidth(&""), 0)?
+}
+
+test "a zwj sequence is two cells, not one per emoji" {
+    test.expectEq(clusterWidth(&"\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"), 2)?
+    test.expectEq(clusterWidth(&"\u{1f44d}\u{1f3fd}"), 2)?
+}
+
+test "a flag pair is two cells" {
+    test.expectEq(clusterWidth(&"\u{1f1ef}\u{1f1f5}"), 2)?
+}
+
+test "stringWidth measures per cluster" {
+    test.expectEq(stringWidth(&"\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"), 2)?
+    test.expectEq(stringWidth(&"\u{1f1ef}\u{1f1f5}"), 2)?
+    test.expectEq(stringWidth(&"\u{1f44d}\u{1f3fd}"), 2)?
+    test.expectEq(stringWidth(&"a\u{1f468}\u{200d}\u{1f469}b"), 4)?
+}
+
+test "a zwj does not join characters that are not extended pictographic" {
+    test.expectEq(count("\u{2713}\u{200d}\u{2713}"), 2)?
+    test.expectEq(count("\u{219a}\u{200d}\u{219b}"), 2)?
+    test.expectEq(count("\u{25b2}\u{200d}\u{25b3}"), 2)?
+    test.expectEq(count("\u{2794}\u{200d}\u{2794}"), 2)?
+    test.expectEq(stringWidth(&"\u{2713}\u{200d}\u{2713}"), 2)?
+}
+
+test "a zwj still joins characters that are extended pictographic" {
+    test.expectEq(count("\u{2714}\u{200d}\u{2716}"), 1)?
+    test.expectEq(count("\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}"), 1)?
+}
+
+test "a spacing mark joins its base" {
+    test.expectEq(count("\u{915}\u{93e}"), 1)?
+    test.expectEq(count("\u{e01}\u{e33}"), 1)?
+}
+
+test "a prepend character joins what follows" {
+    test.expectEq(count("\u{600}1"), 1)?
+    test.expectEq(clusterWidth(&"\u{600}1"), 1)?
+    test.expectEq(count("\u{600}\n"), 2)?
+}
+
+test "an indic conjunct stays in one cluster" {
+    test.expectEq(count("\u{915}\u{94d}\u{937}"), 1)?
+    test.expectEq(count("\u{915}\u{937}"), 2)?
+    test.expectEq(count("a\u{94d}\u{924}"), 1)?
+    test.expectEq(stringWidth(&"\u{915}\u{94d}\u{937}"), 1)?
+}
+
+test "format characters stand alone" {
+    test.expectEq(count("\u{feff}a"), 2)?
+    test.expectEq(count("a\u{2060}b"), 3)?
+}
+
+test "a decomposed kana with a voiced mark is one cluster" {
+    test.expectEq(count("か\u{3099}"), 1)?
+    test.expectEq(count("か\u{3099}か\u{3099}か\u{3099}"), 3)?
+}
+
+test "the breaker reports the same boundaries as graphemes" {
+    let s = "a\u{301}\u{1f468}\u{200d}\u{1f469}\u{1f1ef}\u{1f1f5}b"
+    let mut br = breaker()
+    let mut cuts: usize = 0
+    for c in s.chars() {
+        let b = br.step(c)
+        br = b.next
+        if b.boundary {
+            cuts = cuts + 1
+        }
+    }
+    test.expectEq(cuts, graphemes(&s).len())?
+}
+
+test "the breaker cuts before the first scalar" {
+    let b = breaker().step('a')
+    test.expectEq(b.boundary, true)?
+}

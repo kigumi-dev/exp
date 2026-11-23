@@ -1,0 +1,133 @@
+import ffi from std/ffi
+
+extern(C) {
+    fn sgx_aligned_alloc(align: usize, size: usize) -> *mut u8
+    fn sgx_aligned_free(p: *mut u8)
+    fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8
+    fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8
+}
+
+/// ENCLU wrappers. rbx is reserved in Kigumi asm, so the leaves that need it are naked functions
+/// that receive the operands in the C argument registers.
+export(C, naked) {
+    pub fn kg_sgx_enclu_ereport(target: *const u8, data: *const u8, out: *mut u8) {
+        asm {
+            "push rbx"
+            "mov rbx, rdi"
+            "mov rcx, rsi"
+            "xor eax, eax"
+            "enclu"
+            "pop rbx"
+            "ret"
+        }
+    }
+
+    pub fn kg_sgx_enclu_egetkey(request: *const u8, out: *mut u8) -> i64 {
+        asm {
+            "push rbx"
+            "mov rbx, rdi"
+            "mov rcx, rsi"
+            "mov eax, 1"
+            "enclu"
+            "pop rbx"
+            "ret"
+        }
+    }
+}
+
+type Aligned = resource {
+    p *mut u8
+    size usize
+}
+
+fn Aligned.new(align: usize, size: usize, init: Bytes) -> Result[Aligned, EncluError] {
+    let p = unsafe {
+        sgx_aligned_alloc(align, size)
+    }
+    if ffi.isNull(ffi.toConst(p)) {
+        fail EncluError { code: codeNoHeap }
+    }
+    unsafe {
+        _ = memset(p, 0, size)
+        if init.len() > 0 {
+            _ = memcpy(p, ffi.bytesPtr(&init), if init.len() < size {
+                init.len()
+            } else {
+                size
+            })
+        }
+    }
+    Ok(Aligned {
+        p: p
+        size: size
+    })
+}
+
+fn Aligned.bytes(self) -> Bytes {
+    unsafe {
+        ffi.bytesFrom(ffi.toConst(self.p), self.size)
+    }
+}
+
+fn Aligned.drop(move self) {
+    unsafe {
+        sgx_aligned_free(self.p)
+    }
+}
+
+/// REPORT (432 bytes) of this enclave for `targetInfo` (512 bytes, zeros = itself) over `reportData` (64 bytes).
+pub fn ereport(targetInfo: Bytes, reportData: Bytes) -> Result[Bytes, EncluError] {
+    if targetInfo.len() != sizeTargetInfo || reportData.len() != sizeReportData {
+        fail EncluError { code: codeBadOperand }
+    }
+    let target = Aligned.new(512, sizeTargetInfo, targetInfo)?
+    let data = Aligned.new(128, sizeReportData, reportData)?
+    let out = Aligned.new(512, sizeReport, "".toBytes())?
+    unsafe {
+        kg_sgx_enclu_ereport(ffi.toConst(target.p), ffi.toConst(data.p), out.p)
+    }
+    out.bytes()
+}
+
+/// 128-bit key for a KEYREQUEST (512 bytes).
+pub fn egetkey(request: Bytes) -> Result[Bytes, EncluError] {
+    if request.len() != sizeKeyRequest {
+        fail EncluError { code: codeBadOperand }
+    }
+    let req = Aligned.new(512, sizeKeyRequest, request)?
+    let out = Aligned.new(16, sizeKey, "".toBytes())?
+    let code = unsafe {
+        kg_sgx_enclu_egetkey(ffi.toConst(req.p), out.p)
+    }
+    if code != 0 {
+        fail EncluError { code: code }
+    }
+    out.bytes()
+}
+
+type RdRand = {
+    value u64
+    ok u8
+}
+
+/// Why not `jnc 1b`: LLVM's Intel syntax reads `1b` as a binary literal, so the retry loop is in Kigumi.
+fn rdrand() -> u64? {
+    for _ in 0..10 {
+        let r: RdRand = unsafe {
+            asm {
+                "rdrand {value}"
+                "setc {ok}"
+                value: out(reg)
+                ok: out(reg)
+            }
+        }
+        if r.ok != 0 {
+            return Some(r.value)
+        }
+    }
+    None
+}
+
+pub fn randomBytes(n: usize) -> Bytes {
+    randomBytesWith(n, rdrand).expect("rdrand failed after 10 attempts")
+}

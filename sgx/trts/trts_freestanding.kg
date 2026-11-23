@@ -1,0 +1,255 @@
+import ffi from std/ffi
+import isa from github.com/kigumi-dev/exp/sgx/isa
+import wire from github.com/kigumi-dev/exp/sgx/wire
+
+extern(C) {
+    fn sgx_yield(regs: *mut Regs)
+    fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8
+}
+
+fn tls(offset: usize) -> Int {
+    let r: Out[Int] = unsafe {
+        asm {
+            "mov {value}, qword ptr gs:[{off}]"
+            off: in(reg) offset
+            value: out(reg)
+        }
+    }
+    r.value
+}
+
+fn tlsSet(offset: usize, v: Int) {
+    unsafe {
+        asm {
+            "mov qword ptr gs:[{off}], {v}"
+            off: in(reg) offset
+            v: in(reg) v
+        }
+    }
+}
+
+fn base() -> Int {
+    let r: Out[Int] = unsafe {
+        asm {
+            "lea {value}, [rip + __enclave_base]"
+            value: out(reg)
+            options nomem, pure
+        }
+    }
+    r.value
+}
+
+/// Whether [addr, addr + len) lies entirely outside the enclave and does not wrap.
+fn isOutside(addr: Int, len: Int) -> Bool {
+    if addr < 0 || len < 0 || addr > 0x7FFFFFFFFFFFFFFF - len {
+        return false
+    }
+    let b = base()
+    let size = tls(isa.tlsEnclaveSize)
+    addr + len <= b || addr >= b + size
+}
+
+fn ptr(addr: Int) -> *const u8 {
+    unsafe {
+        ffi.offset(ffi.null[u8](), addr)
+    }
+}
+
+fn yield(out: Regs) -> Regs {
+    let cell = ffi.CValue.new(out)
+    unsafe {
+        sgx_yield(cell.ptr())
+    }
+    cell.get()
+}
+
+fn regs(rdi: Int, rsi: Int, rdx: Int, r8: Int, r9: Int) -> Regs {
+    Regs {
+        rdi: rdi
+        rsi: rsi
+        rdx: rdx
+        r8: r8
+        r9: r9
+    }
+}
+
+fn copyIn(addr: Int, len: Int) -> Result[Bytes, wire.Fault] {
+    if len > isa.maxMessage {
+        fail wire.Fault.OutOfMemory
+    }
+    if !isOutside(addr, len) {
+        fail wire.Fault.InvalidInput("message is not outside the enclave")
+    }
+    unsafe {
+        ffi.bytesFrom(ptr(addr), len.toUsize() || 0)
+    }
+}
+
+fn copyOut(addr: Int, cap: Int, data: Bytes) -> Result[Void, wire.Fault] {
+    let n = data.len().toInt() || 0
+    if n > cap || !isOutside(addr, n) {
+        fail wire.Fault.InvalidInput("reply buffer is not outside the enclave")
+    }
+    if n > 0 {
+        unsafe {
+            memcpy(ffi.toMut(ptr(addr)), ffi.bytesPtr(&data), data.len())
+        }
+    }
+}
+
+/// Copies `data` into the host arena and returns its address, or None when it does not fit.
+fn toArena(data: Bytes) -> Int? {
+    let arena = tls(isa.tlsArenaBase)
+    let size = tls(isa.tlsArenaSize)
+    let n = data.len().toInt() || 0
+    if n > size || !isOutside(arena, size) {
+        return None
+    }
+    if n > 0 {
+        unsafe {
+            memcpy(ffi.toMut(ptr(arena)), ffi.bytesPtr(&data), data.len())
+        }
+    }
+    arena
+}
+
+fn faultRegs(f: wire.Fault) -> Regs {
+    let code = match f {
+        wire.Fault.EnclaveLost -> isa.faultLost
+        wire.Fault.EnclaveCrashed -> isa.faultCrashed
+        wire.Fault.ReentryNotAllowed -> isa.faultReentry
+        wire.Fault.InvalidInput(_) -> isa.faultInvalidInput
+        wire.Fault.OutOfMemory -> isa.faultOutOfMemory
+        wire.Fault.Unavailable(_) -> isa.faultUnavailable
+        wire.Fault.Exception(_, _) -> isa.faultException
+        wire.Fault.Busy -> isa.faultBusy
+        wire.Fault.Unknown(_) -> isa.faultUnknown
+    }
+    let text = f.message().toBytes()
+    let addr = toArena(text) || 0
+    let len = if addr == 0 {
+        0
+    } else {
+        text.len().toInt() || 0
+    }
+    regs(isa.statusFault, code, addr, len, 0)
+}
+
+fn faultOf(code: Int, text: String) -> wire.Fault {
+    match code {
+        0 -> wire.Fault.EnclaveLost
+        1 -> wire.Fault.EnclaveCrashed
+        2 -> wire.Fault.ReentryNotAllowed
+        3 -> wire.Fault.InvalidInput(text)
+        4 -> wire.Fault.OutOfMemory
+        5 -> wire.Fault.Unavailable(text)
+        7 -> wire.Fault.Busy
+        _ -> wire.Fault.Unknown(code)
+    }
+}
+
+/// Runs the call loop forever: parks in the stub, hands each call to `handler`, delivers the reply.
+pub fn serve[S](state: &S, handler: fn(&S, Int, Bytes) -> Result[Bytes, wire.Fault]) -> Never {
+    let mut out = regs(isa.statusReady, 0, 0, 0, 0)
+    let mut pending: Bytes? = None
+    for {
+        let got = yield(out)
+        let kind = got.rdi >> 32
+        let id = got.rdi & 0xFFFFFFFF
+        if kind == isa.kindFetch {
+            out = match pending {
+                Some(reply) -> deliver(reply, got.r8, got.r9)
+                None -> faultRegs(wire.Fault.InvalidInput("nothing to fetch"))
+            }
+            pending = None
+            continue
+        }
+        if kind != isa.kindCall {
+            out = faultRegs(wire.Fault.ReentryNotAllowed)
+            continue
+        }
+        pending = None
+        let result = match copyIn(got.rsi, got.rdx) {
+            Ok(msg) -> handler(state, id, msg)
+            Err(f) -> Err(f)
+        }
+        out = match result {
+            Ok(reply) -> {
+                let n = reply.len().toInt() || 0
+                if n > got.r9 {
+                    pending = Some(reply)
+                    regs(isa.statusReplyTooLarge, n, 0, 0, 0)
+                } else {
+                    deliver(reply, got.r8, got.r9)
+                }
+            }
+            Err(f) -> faultRegs(f)
+        }
+    }
+}
+
+fn deliver(reply: Bytes, addr: Int, cap: Int) -> Regs {
+    match copyOut(addr, cap, reply) {
+        Ok(_) -> regs(isa.statusDone, reply.len().toInt() || 0, 0, 0, 0)
+        Err(f) -> faultRegs(f)
+    }
+}
+
+/// Sends an ocall through the arena and waits for the host to return; a call arriving in the
+/// meantime is refused with `ReentryNotAllowed` and the wait continues.
+pub fn ocall(id: Int, msg: Bytes) -> Result[Bytes, wire.Fault] {
+    let addr = toArena(msg) || fail wire.Fault.OutOfMemory
+    let mut out = regs(isa.statusOcall, id, addr, msg.len().toInt() || 0, 0)
+    for {
+        let got = yield(out)
+        let kind = got.rdi >> 32
+        if kind == isa.kindReturn {
+            let status = got.rdi & 0xFFFFFFFF
+            if status != 0 {
+                let text = copyIn(got.rsi, got.rdx) || "".toBytes()
+                fail faultOf(status, String.fromBytes(text) || "")
+            }
+            return copyIn(got.rsi, got.rdx)
+        }
+        out = faultRegs(wire.Fault.ReentryNotAllowed)
+    }
+}
+
+/// Marks the enclave aborted and parks forever reporting `EnclaveCrashed`.
+pub fn crash(message: String) -> Never {
+    log(2, message.toBytes())
+    tlsSet(isa.tlsAborted, 1)
+    let mut out = regs(isa.statusFault, isa.faultCrashed, 0, 0, 0)
+    for {
+        out = yield(out)
+        out = regs(isa.statusFault, isa.faultCrashed, 0, 0, 0)
+    }
+}
+
+fn log(fd: Int, data: Bytes) {
+    if tls(isa.tlsDebug) == 0 {
+        return
+    }
+    let addr = toArena(data) || return
+    let mut out = regs(isa.statusLog, fd, addr, data.len().toInt() || 0, 0)
+    for {
+        let got = yield(out)
+        if (got.rdi >> 32) == isa.kindReturn {
+            return
+        }
+        out = faultRegs(wire.Fault.ReentryNotAllowed)
+    }
+}
+
+export(C) {
+    pub fn rt_sys_write(fd: i32, p: *const u8, n: usize) {
+        let data = unsafe {
+            ffi.bytesFrom(p, n)
+        }
+        log(fd.toInt(), data)
+    }
+
+    pub fn rt_sys_exit(code: i32) -> Never {
+        crash("enclave exited with code ${code}")
+    }
+}

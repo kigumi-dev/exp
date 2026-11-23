@@ -1,0 +1,33 @@
+import hex from std/encoding/hex
+import test from std/test
+
+test "empty input" {
+    test.expectEq(hex.encode(sum("".toBytes())), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")?
+}
+
+test "abc" {
+    test.expectEq(hex.encode(sum("abc".toBytes())), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")?
+}
+
+test "two blocks" {
+    let msg = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+    test.expectEq(hex.encode(sum(msg.toBytes())), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")?
+}
+
+test "streaming matches one shot" {
+    let mut hs = Hasher.new()
+    hs.update("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnl".toBytes())
+    hs.update("mnomnopnopq".toBytes())
+    test.expectEq(hex.encode(hs.finish()), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")?
+}
+
+test "million a" {
+    let mut hs = Hasher.new()
+    let chunk = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".toBytes()
+    let mut i = 0
+    for i < 10000 {
+        hs.update(chunk)
+        i = i + 1
+    }
+    test.expectEq(hex.encode(hs.finish()), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")?
+}

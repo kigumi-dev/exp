@@ -1,0 +1,228 @@
+import subtle from std/crypto/subtle
+import binary from std/encoding/binary
+import aes from github.com/kigumi-dev/exp/crypto/aes
+
+/// AES-GCM (NIST SP 800-38D). The 128-bit GHASH block is kept as two `u64` halves, most-significant
+/// half first, and multiplied with the shift-and-reduce method (reduction constant 0xe1<<56) rather
+/// than a lookup table, since only a handful of blocks ever need hashing here.
+const rConst: u64 = 0xE100000000000000
+
+/// SP 800-38D limits a message to 2^39-256 bits so the 32-bit block counter never wraps.
+const maxPlaintext: usize = 68719476704
+
+fn fitsMessage(len: usize) -> Bool {
+    len <= maxPlaintext
+}
+
+type Block = {
+    hi u64
+    lo u64
+}
+
+pub type GcmError = {
+    pub text String
+}
+
+pub fn GcmError.message(self) -> String {
+    self.text
+}
+
+/// Encrypts and authenticates; returns ciphertext with the 16-byte tag appended.
+pub fn seal(key: &aes.Key, nonce: Bytes, plaintext: Bytes, aad: Bytes) -> Result[Bytes, GcmError] {
+    if nonce.len() != 12 {
+        fail GcmError { text: "nonce must be 12 bytes" }
+    }
+    if !fitsMessage(plaintext.len()) {
+        fail GcmError { text: "plaintext is over the GCM length limit" }
+    }
+    let h = blockFromBytes(key.encryptBlock(Bytes.zeros(16)))
+    let j0 = buildJ0(nonce)
+    let ciphertext = ctrXor(key, incCounter(j0), plaintext)
+    let s = ghash(&h, ghashInput(aad, ciphertext))
+    let tagMask = blockFromBytes(key.encryptBlock(j0))
+    let tag = blockToBytes(&xorBlock(&s, &tagMask))
+    ciphertext.concat(tag)
+}
+
+/// Verifies the tag and decrypts; fails without exposing plaintext on a mismatch.
+pub fn open(key: &aes.Key, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Result[Bytes, GcmError] {
+    if nonce.len() != 12 {
+        fail GcmError { text: "nonce must be 12 bytes" }
+    }
+    if sealed.len() < 16 {
+        fail GcmError { text: "sealed data too short" }
+    }
+    let ctLen = sealed.len() - 16
+    if !fitsMessage(ctLen) {
+        fail GcmError { text: "ciphertext is over the GCM length limit" }
+    }
+    let ciphertext = sealed.slice(0, ctLen).expect("range inside the buffer")
+    let receivedTag = sealed.slice(ctLen, sealed.len()).expect("range inside the buffer")
+    let h = blockFromBytes(key.encryptBlock(Bytes.zeros(16)))
+    let j0 = buildJ0(nonce)
+    let s = ghash(&h, ghashInput(aad, ciphertext))
+    let tagMask = blockFromBytes(key.encryptBlock(j0))
+    let expectedTag = blockToBytes(&xorBlock(&s, &tagMask))
+    if !subtle.constantTimeEq(expectedTag, receivedTag) {
+        fail GcmError { text: "authentication failed" }
+    }
+    ctrXor(key, incCounter(j0), ciphertext)
+}
+
+fn ctrXor(key: &aes.Key, counter0: Bytes, data: Bytes) -> Bytes {
+    let mut out: Array[u8] = Array.empty()
+    let n = data.len()
+    let mut off: usize = 0
+    let mut counter = counter0
+    for off < n {
+        let ks = key.encryptBlock(counter)
+        let remain = n - off
+        let take = if remain < 16 {
+            remain
+        } else {
+            16
+        }
+        let mut i: usize = 0
+        for i < take {
+            let d = (data.get(off + i) || 0).toInt()
+            let k = (ks.get(i) || 0).toInt()
+            out.push((d ^ k).toU8() || 0)
+            i = i + 1
+        }
+        counter = incCounter(counter)
+        off = off + 16
+    }
+    Bytes.fromArray(&out)
+}
+
+fn buildJ0(nonce: Bytes) -> Bytes {
+    let mut out: Array[u8] = Array.empty()
+    let mut i: usize = 0
+    for i < 12 {
+        out.push(nonce.get(i) || 0)
+        i = i + 1
+    }
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(1)
+    Bytes.fromArray(&out)
+}
+
+fn incCounter(block: Bytes) -> Bytes {
+    let mut out: Array[u8] = Array.empty()
+    let mut i: usize = 0
+    for i < 12 {
+        out.push(block.get(i) || 0)
+        i = i + 1
+    }
+    let b0 = (block.get(12) || 0).toInt()
+    let b1 = (block.get(13) || 0).toInt()
+    let b2 = (block.get(14) || 0).toInt()
+    let b3 = (block.get(15) || 0).toInt()
+    let ctr = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+    let next = (ctr + 1) & 0xFFFFFFFF
+    out.push(((next >> 24) & 255).toU8() || 0)
+    out.push(((next >> 16) & 255).toU8() || 0)
+    out.push(((next >> 8) & 255).toU8() || 0)
+    out.push((next & 255).toU8() || 0)
+    Bytes.fromArray(&out)
+}
+
+fn appendPadded(out: &mut Array[u8], data: Bytes) {
+    let n = data.len()
+    let mut i: usize = 0
+    for i < n {
+        out.push(data.get(i) || 0)
+        i = i + 1
+    }
+    let rem = n % 16
+    if rem != 0 {
+        let mut pad = 16 - rem
+        for pad > 0 {
+            out.push(0)
+            pad = pad - 1
+        }
+    }
+}
+
+fn ghashInput(aad: Bytes, ciphertext: Bytes) -> Bytes {
+    let mut out: Array[u8] = Array.empty()
+    appendPadded(&mut out, aad)
+    appendPadded(&mut out, ciphertext)
+    binary.putU64Be(&mut out, aad.len().toU64() * 8)
+    binary.putU64Be(&mut out, ciphertext.len().toU64() * 8)
+    Bytes.fromArray(&out)
+}
+
+fn ghash(h: &Block, data: Bytes) -> Block {
+    let mut y = Block {
+        hi: 0
+        lo: 0
+    }
+    let n = data.len()
+    let mut off: usize = 0
+    for off < n {
+        let x = blockFromBytes(data.slice(off, off + 16).expect("range inside the buffer"))
+        y = gfMul(&xorBlock(&y, &x), h)
+        off = off + 16
+    }
+    y
+}
+
+fn gfMul(x: &Block, y: &Block) -> Block {
+    let mut zHi: u64 = 0
+    let mut zLo: u64 = 0
+    let mut vHi = y.hi
+    let mut vLo = y.lo
+    let mut i: usize = 0
+    for i < 128 {
+        if bitSet(x.hi, x.lo, i) {
+            zHi = zHi ^ vHi
+            zLo = zLo ^ vLo
+        }
+        let lsb = (vLo & 1) == 1
+        let carry = vHi & 1
+        let mut nextHi = vHi >> 1
+        let nextLo = (vLo >> 1) | (carry << 63)
+        if lsb {
+            nextHi = nextHi ^ rConst
+        }
+        vHi = nextHi
+        vLo = nextLo
+        i = i + 1
+    }
+    Block {
+        hi: zHi
+        lo: zLo
+    }
+}
+
+fn bitSet(hi: u64, lo: u64, i: usize) -> Bool {
+    if i < 64 {
+        ((hi >> (63 - i)) & 1) == 1
+    } else {
+        ((lo >> (127 - i)) & 1) == 1
+    }
+}
+
+fn blockFromBytes(data: Bytes) -> Block {
+    Block {
+        hi: binary.u64Be(data, 0).expect("block is 16 bytes")
+        lo: binary.u64Be(data, 8).expect("block is 16 bytes")
+    }
+}
+
+fn blockToBytes(b: &Block) -> Bytes {
+    let mut out = Array.empty[u8]()
+    binary.putU64Be(&mut out, b.hi)
+    binary.putU64Be(&mut out, b.lo)
+    Bytes.fromArray(&out)
+}
+
+fn xorBlock(a: &Block, b: &Block) -> Block {
+    Block {
+        hi: a.hi ^ b.hi
+        lo: a.lo ^ b.lo
+    }
+}

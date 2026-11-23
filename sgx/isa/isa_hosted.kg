@@ -1,0 +1,46 @@
+import clock from std/random/clock
+import test from std/test
+import sha256 from github.com/kigumi-dev/exp/crypto/sha256
+import bytes from github.com/kigumi-dev/exp/sgx/bytes
+
+/// Simulation: a fake REPORT whose MAC is `reportMac` under the fake report key, so the shared
+/// verification code runs unchanged.
+pub fn ereport(targetInfo: Bytes, reportData: Bytes) -> Result[Bytes, EncluError] {
+    if targetInfo.len() != sizeTargetInfo || reportData.len() != sizeReportData {
+        fail EncluError { code: codeBadOperand }
+    }
+    let mut b = bytes.Buf.new()
+    b.zeros(48)
+    b.le(attrMode64 | attrDebug, 8)
+    b.le(3, 8)
+    b.bytes(sha256.sum(simMrEnclaveSeed.toBytes()))
+    b.zeros(32)
+    b.bytes(sha256.sum(simMrSignerSeed.toBytes()))
+    b.zeros(160)
+    b.bytes(reportData)
+    b.bytes(randomBytes(32))
+    let body = b.finish()
+    test.assert(body.len() == reportMac, "simulated REPORT body must reach the MAC offset")
+    let key = egetkey(reportKeyRequest(body))?
+    body.concat(reportMacOf(key, bytes.slice(body, 0, reportKeyId)))
+}
+
+/// Simulation: keys derived from a fixed seed and the request; sealed data opens only in simulation.
+pub fn egetkey(request: Bytes) -> Result[Bytes, EncluError] {
+    if request.len() != sizeKeyRequest {
+        fail EncluError { code: codeBadOperand }
+    }
+    bytes.slice(sha256.sum(simKeySeed.toBytes().concat(request)), 0, sizeKey)
+}
+
+/// Simulation: `std/random`, not a cryptographic source.
+pub fn randomBytes(n: usize) -> Bytes {
+    let mut rng = clock.fromClock()
+    let mut out: Array[u8] = Array.empty()
+    let mut i: usize = 0
+    for i < n {
+        out.push(rng.nextInt(256).toU8() || 0)
+        i = i + 1
+    }
+    Bytes.fromArray(&out)
+}

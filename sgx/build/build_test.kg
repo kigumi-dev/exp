@@ -1,0 +1,135 @@
+import hex from std/encoding/hex
+import test from std/test
+import bytes from github.com/kigumi-dev/exp/sgx/bytes
+
+test "slice cuts a range short instead of failing" {
+    let b = b"\x00\x11\x22\x33"
+    test.expectEq(hex.encode(slice(b, 1, 2)), "1122")?
+    test.expectEq(hex.encode(slice(b, 2, 99)), "2233")?
+    test.expectEq(slice(b, 4, 1).len(), 0)?
+    test.expectEq(slice(b, 9, 1).len(), 0)?
+    test.expectEq(slice(b, 0, 0).len(), 0)?
+}
+
+test "patch keeps the length and writes in place" {
+    let b = b"\x00\x11\x22\x33"
+    test.expectEq(hex.encode(patch(b, 1, b"\xaa\xbb")), "00aabb33")?
+    test.expectEq(hex.encode(patch(b, 0, b"\xff")), "ff112233")?
+    test.expectEq(hex.encode(patch(b, 3, b"\xff")), "001122ff")?
+    test.expectEq(patch(b, 1, b"\xaa").len(), b.len())?
+}
+
+test "mrenclaveOf reads the measurement out of a SIGSTRUCT" {
+    let mut buf = Array.empty[u8]()
+    buf.appendAll(Array.fill[u8](0, 960))
+    buf.appendAll(Array.fill[u8](0xAB, 32))
+    buf.appendAll(Array.fill[u8](0, 64))
+    let sig = Bytes.fromArray(&buf)
+    let mr = mrenclaveOf(sig)
+    test.expectEq(mr.len(), 32)?
+    test.expectEq(hex.encode(mr), "ab".repeat(32))?
+}
+
+test "the measurement survives assemble and comes back out" {
+    let mr = Bytes.fill(0x5A, 32)
+    let p = Params {
+        mrenclave: mr
+        debug: false
+        prodId: 7
+        isvSvn: 3
+        date: 20260909
+        xfrm: 3
+    }
+    // header (128) + body (128) is what Intel's SIGSTRUCT hashes.
+    test.expectEq(payload(&p).len(), 256)?
+    let sig = assemble(&p, Bytes.fill(0xC3, modulusSize), Bytes.fill(0xD4, modulusSize))?
+    test.expectEq(sig.len(), 1808)?
+    test.expectEq(hex.encode(mrenclaveOf(sig)), hex.encode(mr))?
+}
+
+test "assemble rejects a modulus or signature of the wrong width" {
+    let p = Params {
+        mrenclave: Bytes.zeros(32)
+        debug: false
+        prodId: 1
+        isvSvn: 1
+        date: 20260101
+        xfrm: 3
+    }
+    let short = assemble(&p, Bytes.zeros(8), Bytes.zeros(modulusSize))
+    test.expectEq(short is Err(_), true)?
+    let short2 = assemble(&p, Bytes.zeros(modulusSize), Bytes.zeros(8))
+    test.expectEq(short2 is Err(_), true)?
+}
+
+test "payload changes when any signed field changes" {
+    let base = Params {
+        mrenclave: Bytes.zeros(32)
+        debug: false
+        prodId: 1
+        isvSvn: 1
+        date: 20260101
+        xfrm: 3
+    }
+    let other = Params {
+        mrenclave: Bytes.zeros(32)
+        debug: false
+        prodId: 2
+        isvSvn: 1
+        date: 20260101
+        xfrm: 3
+    }
+    test.expectEq(payload(&base) == payload(&base), true)?
+    test.expectEq(payload(&base) == payload(&other), false)?
+}
+
+test "parse rejects a stream that is not an ELF" {
+    let bad = parse(b"\x00\x01\x02\x03")
+    test.expectEq(bad is Err(_), true)?
+    test.expectEq(parse(b"") is Err(_), true)?
+}
+
+test "decode rejects a stream that does not start with ECREATE" {
+    test.expectEq(decode(Bytes.zeros(4096)) is Err(_), true)?
+    test.expectEq(decode(b"") is Err(_), true)?
+}
+
+test "debug builds set the SIGSTRUCT TYPE debug bit" {
+    let debug = Params {
+        mrenclave: Bytes.zeros(32)
+        debug: true
+        prodId: 1
+        isvSvn: 1
+        date: 20260101
+        xfrm: 3
+    }
+    let release = Params {
+        mrenclave: Bytes.zeros(32)
+        debug: false
+        prodId: 1
+        isvSvn: 1
+        date: 20260101
+        xfrm: 3
+    }
+    let dh = payload(&debug)
+    let rh = payload(&release)
+    test.expectEq(dh.get(12), Some(0))?
+    test.expectEq(dh.get(13), Some(0))?
+    test.expectEq(dh.get(14), Some(0))?
+    test.expectEq(dh.get(15), Some(0x80))?
+    test.expectEq(rh.get(15), Some(0))?
+}
+
+test "decode rejects an EADD offset that does not fit Int" {
+    let mut b = bytes.Buf.new()
+    b.le(tagEcreate, 8)
+    b.le(1, 4)
+    b.le(0x1000, 8)
+    b.zeros(44)
+    b.le(tagEadd, 8)
+    b.bytes(b"\x00\xf0\xff\xff\xff\xff\xff\xff")
+    b.le(0, 8)
+    b.zeros(40)
+    let huge = b.finish()
+    test.expectEq(decode(huge) is Err(_), true)?
+}

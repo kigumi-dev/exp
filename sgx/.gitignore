@@ -1,0 +1,3 @@
+# enclave の image と署名
+*.sgxs
+*.sig

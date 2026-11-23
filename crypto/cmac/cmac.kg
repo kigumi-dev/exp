@@ -1,0 +1,102 @@
+import binary from std/encoding/binary
+import aes from github.com/kigumi-dev/exp/crypto/aes
+
+/// AES-CMAC (RFC 4493). The 128-bit block is kept as two `u64` halves, most-significant half
+/// first, so the subkey doubling is a plain 128-bit shift-left-1 with a conditional XOR of the
+/// low byte against the reduction constant 0x87.
+const rbLo: u64 = 0x87
+
+type Block = {
+    hi u64
+    lo u64
+}
+
+/// The 16-byte CMAC tag of `data` under `key`.
+pub fn sum(key: &aes.Key, data: Bytes) -> Bytes {
+    let l = blockFromBytes(key.encryptBlock(Bytes.zeros(16)))
+    let k1 = subkeyGen(&l)
+    let k2 = subkeyGen(&k1)
+    let n = data.len()
+    let numBlocks: usize = if n == 0 {
+        1
+    } else {
+        (n + 15) / 16
+    }
+    let complete = n != 0 && n % 16 == 0
+    let mut x = Block {
+        hi: 0
+        lo: 0
+    }
+    let mut i: usize = 0
+    for i < numBlocks - 1 {
+        let m = blockFromBytes(data.slice(i * 16, i * 16 + 16).expect("range inside the buffer"))
+        x = blockFromBytes(key.encryptBlock(blockToBytes(&xorBlock(&x, &m))))
+        i = i + 1
+    }
+    let lastStart = (numBlocks - 1) * 16
+    let lastChunk = data.slice(lastStart, n).expect("range inside the buffer")
+    let mLast = if complete {
+        xorBlock(&blockFromBytes(lastChunk), &k1)
+    } else {
+        xorBlock(&blockFromBytes(padBlock(lastChunk)), &k2)
+    }
+    key.encryptBlock(blockToBytes(&xorBlock(&x, &mLast)))
+}
+
+fn subkeyGen(l: &Block) -> Block {
+    let msb = (l.hi >> 63) & 1
+    let shifted = shiftLeft1(l)
+    if msb == 1 {
+        Block {
+            hi: shifted.hi
+            lo: shifted.lo ^ rbLo
+        }
+    } else {
+        shifted
+    }
+}
+
+fn shiftLeft1(b: &Block) -> Block {
+    Block {
+        hi: b.hi.wrappingShiftLeft(1) | (b.lo >> 63)
+        lo: b.lo.wrappingShiftLeft(1)
+    }
+}
+
+fn padBlock(chunk: Bytes) -> Bytes {
+    let mut out: Array[u8] = Array.empty()
+    let n = chunk.len()
+    let mut i: usize = 0
+    for i < n {
+        out.push(chunk.get(i) || 0)
+        i = i + 1
+    }
+    out.push(128)
+    let mut j = n + 1
+    for j < 16 {
+        out.push(0)
+        j = j + 1
+    }
+    Bytes.fromArray(&out)
+}
+
+fn blockFromBytes(data: Bytes) -> Block {
+    Block {
+        hi: binary.u64Be(data, 0).expect("block is 16 bytes")
+        lo: binary.u64Be(data, 8).expect("block is 16 bytes")
+    }
+}
+
+fn blockToBytes(b: &Block) -> Bytes {
+    let mut out = Array.empty[u8]()
+    binary.putU64Be(&mut out, b.hi)
+    binary.putU64Be(&mut out, b.lo)
+    Bytes.fromArray(&out)
+}
+
+fn xorBlock(a: &Block, b: &Block) -> Block {
+    Block {
+        hi: a.hi ^ b.hi
+        lo: a.lo ^ b.lo
+    }
+}

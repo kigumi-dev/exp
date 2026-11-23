@@ -1,0 +1,1191 @@
+#!/usr/bin/env kigumi
+
+// sgxgen: reads `kigumi schema` JSON and writes the boundary code of one enclave:
+// the dispatch table in the enclave package, the `outside` ocall wrappers, and the host bridge package.
+//
+//   sgxgen <schema.json> <sim|hw> <enclavePkg> <hostPkg> <bridgePkg> <enclaveDir> <bridgeDir>
+import array from std/array
+import fs from std/fs
+import json from std/json
+import map from std/map
+import os from std/os
+import text from std/text
+
+const wirePkg: String = "github.com/kigumi-dev/exp/sgx/wire"
+const hostRuntimePkg: String = "github.com/kigumi-dev/exp/sgx/host"
+const runtimePkg: String = "github.com/kigumi-dev/exp/sgx/enclave"
+
+/// The only `kigumi schema` output shape this tool reads.
+const schemaFormatVersion: Int = 1
+
+pub type Attr = {
+    pub name String
+    pub args Array[String]?
+}
+
+pub type Member = {
+    pub name String
+
+    pub ty String {
+        json.name("type")
+    }
+}
+
+pub type Variant = {
+    pub name String
+    pub payload Array[Member]?
+}
+
+pub type Decl = {
+    pub package String
+    pub kind String
+    pub name String
+    pub signature String
+    pub attributes Array[Attr]?
+    pub params Array[Member]?
+    pub fields Array[Member]?
+    pub variants Array[Variant]?
+}
+
+/// What `kigumi schema` prints around the declarations. Only `declarations` is read; the
+/// toolchain block is there for whoever debugs a generated file.
+pub type Schema = {
+    pub formatVersion Int
+    pub declarations Array[Decl]
+}
+
+/// One level of a type expression; `a` and `b` are the source text of the sub-types.
+pub type Shape = {
+    pub kind String
+    pub name String
+    pub pkg String
+    pub a String
+    pub b String
+}
+
+pub type GenError = {
+    pub text String
+}
+
+pub fn GenError.message(self) -> String {
+    self.text
+}
+
+fn oops(t: String) -> GenError {
+    GenError { text: t }
+}
+
+fn leaf(kind: String, name: String, pkg: String) -> Shape {
+    Shape {
+        kind: kind
+        name: name
+        pkg: pkg
+        a: ""
+        b: ""
+    }
+}
+
+fn nested(kind: String, a: String, b: String) -> Shape {
+    Shape {
+        kind: kind
+        name: ""
+        pkg: ""
+        a: a
+        b: b
+    }
+}
+
+// ---- type expressions -------------------------------------------------------
+fn charsToString(cs: &Array[Char]) -> String {
+    let mut out = ""
+    for c in cs {
+        out = out.concat(text.fromChar(c))
+    }
+    out
+}
+
+fn splitTopLevel(s: String) -> Array[String] {
+    let mut parts = Array.empty[String]()
+    let mut depth = 0
+    let mut cur = Array.empty[Char]()
+    for c in s.chars() {
+        if c == '[' {
+            depth = depth + 1
+            cur.push(c)
+        } else if c == ']' {
+            depth = depth - 1
+            cur.push(c)
+        } else if c == ',' && depth == 0 {
+            parts.push(charsToString(&cur).trim())
+            cur = Array.empty[Char]()
+        } else {
+            cur.push(c)
+        }
+    }
+    let last = charsToString(&cur).trim()
+    if !last.isEmpty() {
+        parts.push(last)
+    }
+    parts
+}
+
+fn isPrim(name: String) -> Bool {
+    name == "Int"
+        || name == "i64"
+        || name == "i32"
+        || name == "usize"
+        || name == "u8"
+        || name == "Bool"
+        || name == "String"
+        || name == "Bytes"
+}
+
+fn shape(s: String, pkg: String, decls: &Array[Decl]) -> Result[Shape, GenError] {
+    let t = s.trim()
+    if t == "Void" {
+        return leaf("unit", "Void", "")
+    }
+    if t.startsWith("&") {
+        return nested("ref", t.sliceBytes(1, t.len()) || "", "")
+    }
+    if t.endsWith("?") {
+        return nested("opt", t.sliceBytes(0, t.len() - 1) || "", "")
+    }
+    if t.endsWith("!") {
+        return nested("bang", t.sliceBytes(0, t.len() - 1) || "", "")
+    }
+    match text.indexOf(t, '[') {
+        Some(open) -> {
+            let head = t.sliceBytes(0, open) || ""
+            let inner = t.sliceBytes(open + 1, t.len() - 1) || ""
+            let args = splitTopLevel(inner)
+            if head == "Array" && args.len() == 1 {
+                return nested("arr", args.get(0) || "", "")
+            }
+            if head == "Option" && args.len() == 1 {
+                return nested("opt", args.get(0) || "", "")
+            }
+            if head == "Result" && args.len() == 2 {
+                return nested("res", args.get(0) || "", args.get(1) || "")
+            }
+            fail oops("unsupported generic type at the boundary: ${t}")
+        }
+        None -> {
+            if isPrim(t) {
+                return leaf("prim", t, "")
+            }
+            resolveNamed(t, pkg, decls)
+        }
+    }
+}
+
+fn resolveNamed(t: String, pkg: String, decls: &Array[Decl]) -> Result[Shape, GenError] {
+    match text.indexOf(t, '.') {
+        Some(dot) -> {
+            let alias = t.sliceBytes(0, dot) || ""
+            let name = t.sliceBytes(dot + 1, t.len()) || ""
+            for d in decls {
+                if d.kind == "type" && d.name == name && d.package.endsWith(alias) {
+                    return leaf("named", d.name, d.package)
+                }
+            }
+            fail oops("type ${t} is not declared in the schema")
+        }
+        None -> {
+            for d in decls {
+                if d.kind == "type" && d.name == t && d.package == pkg {
+                    return leaf("named", d.name, d.package)
+                }
+            }
+            for d in decls {
+                if d.kind == "type" && d.name == t {
+                    return leaf("named", d.name, d.package)
+                }
+            }
+            fail oops("type ${t} is not declared in the schema")
+        }
+    }
+}
+
+/// `for d in decls` が `&Decl` を束ねるようになった (L-181) ので、所有権の要る場所では
+/// 複製する。Member と String は Copy なので、手で辿るのは Attr と Variant だけ。
+pure fn Attr.clone(self) -> Attr {
+    Attr {
+        name: self.name
+        args: self.args.with((v) => v.clone())
+    }
+}
+
+pure fn Variant.clone(self) -> Variant {
+    Variant {
+        name: self.name
+        payload: self.payload.with((v) => v.clone())
+    }
+}
+
+pure fn Decl.clone(self) -> Decl {
+    Decl {
+        package: self.package
+        kind: self.kind
+        name: self.name
+        signature: self.signature
+        attributes: self.attributes.with((v) => v.cloneWith((a) => a.clone()))
+        params: self.params.with((v) => v.clone())
+        fields: self.fields.with((v) => v.clone())
+        variants: self.variants.with((v) => v.cloneWith((x) => x.clone()))
+    }
+}
+
+fn findDecl(decls: &Array[Decl], pkg: String, name: String) -> Decl? {
+    for d in decls {
+        if d.kind == "type" && d.package == pkg && d.name == name {
+            return Some(d.clone())
+        }
+    }
+    None
+}
+
+fn hasAttr(d: &Decl, name: String) -> Bool {
+    let found = d.attributes.with((attrs) => {
+        for a in attrs {
+            if a.name == name {
+                return true
+            }
+        }
+        false
+    })
+    match found {
+        Some(hit) -> hit
+        None -> false
+    }
+}
+
+fn returnType(sig: String) -> String {
+    let marker = " -> "
+    let mut i: usize = 0
+    let mut found: usize? = None
+    for i + marker.len() <= sig.len() {
+        if sig.matchesAt(marker, i) {
+            found = Some(i)
+        }
+        i = i + 1
+    }
+    match found {
+        Some(at) -> (sig.sliceBytes(at + marker.len(), sig.len()) || "Void").trim()
+        None -> "Void"
+    }
+}
+
+fn lastSegment(path: String) -> String {
+    let parts = path.split("/")
+    parts.last() || path
+}
+
+fn cap(s: String) -> String {
+    let first = s.sliceBytes(0, 1) || ""
+    let rest = s.sliceBytes(1, s.len()) || ""
+    first.toUpper().concat(rest)
+}
+
+fn sep(s: String) -> String {
+    if s.isEmpty() {
+        ""
+    } else {
+        ", ${s}"
+    }
+}
+
+// ---- emitter ---------------------------------------------------------------
+/// Collects the lines of one generated file and the helper functions its types need.
+pub type Emitter = {
+    pkg String
+    mut lines Array[String]
+    mut imports map.Map[String, String]
+    mut helpers map.Map[String, Bool]
+    mut pending Array[String]
+    mut pendingPkg Array[String]
+}
+
+fn Emitter.new(pkg: String) -> Emitter {
+    Emitter {
+        pkg: pkg
+        lines: Array.empty[String]()
+        imports: map.empty[String, String]()
+        helpers: map.empty[String, Bool]()
+        pending: Array.empty[String]()
+        pendingPkg: Array.empty[String]()
+    }
+}
+
+fn Emitter.line(mut self, s: String) {
+    self.lines.push(s)
+}
+
+/// The encoder and decoder records every generated file owns; helpers are their methods so a `mut self`
+/// call can forward the exclusive access, which a `&mut` parameter passed to another function cannot.
+fn Emitter.prelude(mut self) {
+    let w = self.alias(wirePkg)
+    self.line("")
+    self.line("type KgEnc = {")
+    self.line("    mut w ${w}.Writer")
+    self.line("}")
+    self.line("")
+    self.line("fn KgEnc.finish(move self) -> Bytes {")
+    self.line("    let KgEnc { w } = self")
+    self.line("    w.finish()")
+    self.line("}")
+    self.line("")
+    self.line("type KgDec = {")
+    self.line("    mut r ${w}.Reader")
+    self.line("}")
+}
+
+/// The import alias of a package as seen from this file; the current package needs none.
+fn Emitter.alias(mut self, pkg: String) -> String {
+    if pkg == self.pkg {
+        return ""
+    }
+    match self.imports.get(pkg) {
+        Some(a) -> a
+        None -> {
+            let base = text.replace(lastSegment(pkg), "-", "_")
+            let mut name = "kg_${base}"
+            let mut n = 2
+            for self.aliasTaken(name) {
+                name = "kg_${base}${n}"
+                n = n + 1
+            }
+            self.imports.set(pkg, name)
+            name
+        }
+    }
+}
+
+fn Emitter.aliasTaken(self, name: String) -> Bool {
+    for v in self.imports.values() {
+        if v == name {
+            return true
+        }
+    }
+    false
+}
+
+/// The type as written in the generated file.
+fn Emitter.render(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[String, GenError] {
+    let sh = shape(t, pkg, decls)?
+    let k = sh.kind
+    if k == "prim" || k == "unit" {
+        return sh.name
+    }
+    if k == "named" {
+        let a = self.alias(sh.pkg)
+        if a.isEmpty() {
+            return sh.name
+        }
+        return "${a}.${sh.name}"
+    }
+    if k == "opt" {
+        return "${self.render(sh.a, pkg, decls)?}?"
+    }
+    if k == "bang" {
+        return "Result[${self.render(sh.a, pkg, decls)?}, ${self.alias(wirePkg)}.Failure]"
+    }
+    if k == "res" {
+        return "Result[${self.render(sh.a, pkg, decls)?}, ${self.render(sh.b, pkg, decls)?}]"
+    }
+    if k == "arr" {
+        return "Array[${self.render(sh.a, pkg, decls)?}]"
+    }
+    fail oops("a borrow cannot cross the boundary: ${t}")
+}
+
+/// The type of a value as the encoder receives it: a `T!` return is still the open `Result[T, Error]` there.
+fn Emitter.renderEnc(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[String, GenError] {
+    let sh = shape(t, pkg, decls)?
+    if sh.kind == "bang" {
+        return "${self.render(sh.a, pkg, decls)?}!"
+    }
+    self.render(t, pkg, decls)
+}
+
+fn isResultShape(t: String, pkg: String, decls: &Array[Decl]) -> Result[Bool, GenError] {
+    let sh = shape(t, pkg, decls)?
+    sh.kind == "res" || sh.kind == "bang"
+}
+
+fn mangle(t: String, pkg: String, decls: &Array[Decl]) -> Result[String, GenError] {
+    let sh = shape(t, pkg, decls)?
+    let k = sh.kind
+    if k == "prim" || k == "unit" {
+        return sh.name
+    }
+    if k == "named" {
+        return "${text.replace(text.replace(lastSegment(sh.pkg), ".", "_"), "-", "_")}_${sh.name}"
+    }
+    if k == "res" {
+        return "res_${mangle(sh.a, pkg, decls)?}_${mangle(sh.b, pkg, decls)?}"
+    }
+    "${k}_${mangle(sh.a, pkg, decls)?}"
+}
+
+/// Names the encode helper of t and queues its definition.
+fn Emitter.enc(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[String, GenError] {
+    let key = mangle(t, pkg, decls)?
+    if !self.helpers.contains(key) {
+        self.helpers.set(key, true)
+        self.pending.push(t)
+        self.pendingPkg.push(pkg)
+    }
+    "kgEnc_${key}"
+}
+
+fn Emitter.dec(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[String, GenError] {
+    let key = mangle(t, pkg, decls)?
+    if !self.helpers.contains(key) {
+        self.helpers.set(key, true)
+        self.pending.push(t)
+        self.pendingPkg.push(pkg)
+    }
+    "kgDec_${key}"
+}
+
+fn Emitter.emitHelpers(mut self, decls: &Array[Decl]) -> Result[Void, GenError] {
+    for self.pending.len() > 0 {
+        let batch = self.pending.clone()
+        let pkgs = self.pendingPkg.clone()
+        self.pending = Array.empty[String]()
+        self.pendingPkg = Array.empty[String]()
+        let mut i: usize = 0
+        for i < batch.len() {
+            self.emitHelper(batch.get(i) || "", pkgs.get(i) || "", decls)?
+            i = i + 1
+        }
+    }
+}
+
+fn Emitter.emitHelper(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let w = self.alias(wirePkg)
+    let key = mangle(t, pkg, decls)?
+    let tyText = self.render(t, pkg, decls)?
+    let encText = self.renderEnc(t, pkg, decls)?
+    self.line("")
+    self.line("fn KgEnc.kgEnc_${key}(mut self, v: ${encText}) {")
+    self.encodeBody(t, pkg, decls)?
+    self.line("}")
+    self.line("")
+    self.line("fn KgDec.kgDec_${key}(mut self) -> Result[${tyText}, ${w}.Fault] {")
+    self.decodeBody(t, pkg, decls)?
+    self.line("}")
+}
+
+fn Emitter.encodeBody(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let sh = shape(t, pkg, decls)?
+    let k = sh.kind
+    if k == "unit" {
+        self.line("    _ = v")
+    } else if k == "prim" {
+        let name = sh.name
+        if name == "u8" {
+            self.line("    self.w.u8(v)")
+        } else if name == "Bool" {
+            self.line("    self.w.bool(v)")
+        } else if name == "usize" {
+            self.line("    self.w.usize(v)")
+        } else if name == "i32" {
+            self.line("    self.w.i64(v.toInt())")
+        } else if name == "String" {
+            self.line("    self.w.string(v)")
+        } else if name == "Bytes" {
+            self.line("    self.w.bytes(v)")
+        } else {
+            self.line("    self.w.i64(v)")
+        }
+    } else if k == "opt" {
+        let f = self.enc(sh.a, pkg, decls)?
+        self.line("    match v {")
+        self.line("        Some(x) -> {")
+        self.line("            self.w.u8(1)")
+        self.line("            self.${f}(x)")
+        self.line("        }")
+        self.line("        None -> self.w.u8(0)")
+        self.line("    }")
+    } else if k == "res" {
+        let fo = self.enc(sh.a, pkg, decls)?
+        let fe = self.enc(sh.b, pkg, decls)?
+        self.line("    match v {")
+        self.line("        Ok(x) -> {")
+        self.line("            self.w.u8(0)")
+        self.line("            self.${fo}(x)")
+        self.line("        }")
+        self.line("        Err(e) -> {")
+        self.line("            self.w.u8(1)")
+        self.line("            self.${fe}(e)")
+        self.line("        }")
+        self.line("    }")
+    } else if k == "bang" {
+        let fo = self.enc(sh.a, pkg, decls)?
+        self.line("    match v {")
+        self.line("        Ok(x) -> {")
+        self.line("            self.w.u8(0)")
+        self.line("            self.${fo}(x)")
+        self.line("        }")
+        self.line("        Err(e) -> {")
+        self.line("            self.w.u8(1)")
+        self.line("            self.w.string(e.message())")
+        self.line("        }")
+        self.line("    }")
+    } else if k == "arr" {
+        let f = self.enc(sh.a, pkg, decls)?
+        self.line("    self.w.u32(v.len().toInt() || 0)")
+        self.line("    for x in v {")
+        self.line("        self.${f}(x)")
+        self.line("    }")
+    } else if k == "named" {
+        self.encodeNamed(sh.pkg, sh.name, decls)?
+    } else {
+        fail oops("a borrow cannot cross the boundary: ${t}")
+    }
+}
+
+fn Emitter.encodeNamed(mut self, pkg: String, name: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let d = findDecl(decls, pkg, name) || fail oops("type ${name} is not in the schema")
+    let tyText = self.render(name, pkg, decls)?
+    match d.variants {
+        Some(variants) -> {
+            self.line("    match v {")
+            let mut idx = 0
+            for va in variants {
+                let payload = va.payload || Array.empty[Member]()
+                if payload.len() == 0 {
+                    self.line("        ${tyText}.${va.name} -> self.w.u32(${idx})")
+                } else {
+                    let mut binds = Array.empty[String]()
+                    let mut i = 0
+                    for m in &payload {
+                        binds.push("p${i}")
+                        i = i + 1
+                    }
+                    self.line("        ${tyText}.${va.name}(${array.join(&binds, ", ")}) -> {")
+                    self.line("            self.w.u32(${idx})")
+                    let mut j = 0
+                    for m in &payload {
+                        let f = self.enc(m.ty, pkg, decls)?
+                        self.line("            self.${f}(p${j})")
+                        j = j + 1
+                    }
+                    self.line("        }")
+                }
+                idx = idx + 1
+            }
+            self.line("    }")
+        }
+        None -> {
+            let fields = d.fields || Array.empty[Member]()
+            if fields.len() == 0 {
+                self.line("    _ = v")
+            } else {
+                let mut names = Array.empty[String]()
+                for m in &fields {
+                    names.push(m.name)
+                }
+                self.line("    let ${tyText} { ${array.join(&names, ", ")} } = v")
+                for m in &fields {
+                    let f = self.enc(m.ty, pkg, decls)?
+                    self.line("    self.${f}(${m.name})")
+                }
+            }
+        }
+    }
+}
+
+fn Emitter.decodeBody(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let w = self.alias(wirePkg)
+    let sh = shape(t, pkg, decls)?
+    let k = sh.kind
+    if k == "unit" {
+        self.line("    // nothing to read for Void")
+    } else if k == "prim" {
+        let name = sh.name
+        if name == "u8" {
+            self.line("    self.r.u8()")
+        } else if name == "Bool" {
+            self.line("    self.r.bool()")
+        } else if name == "usize" {
+            self.line("    self.r.usize()")
+        } else if name == "i32" {
+            self.line("    let v = self.r.i64()?")
+            self.line("    v.toI32() || fail ${w}.Fault.InvalidInput(\"i32 range\")")
+        } else if name == "String" {
+            self.line("    self.r.string()")
+        } else if name == "Bytes" {
+            self.line("    self.r.bytes()")
+        } else {
+            self.line("    self.r.i64()")
+        }
+    } else if k == "opt" {
+        let f = self.dec(sh.a, pkg, decls)?
+        self.line("    let tag = self.r.u8()?")
+        self.line("    match tag.toInt() {")
+        self.line("        0 -> None")
+        self.line("        1 -> Some(self.${f}()?)")
+        self.line("        _ -> fail ${w}.Fault.InvalidInput(\"option tag\")")
+        self.line("    }")
+    } else if k == "res" {
+        let fo = self.dec(sh.a, pkg, decls)?
+        let fe = self.dec(sh.b, pkg, decls)?
+        let tyText = self.render(t, pkg, decls)?
+        self.line("    let tag = self.r.u8()?")
+        self.line("    let value: ${tyText} = match tag.toInt() {")
+        self.line("        0 -> Ok(self.${fo}()?)")
+        self.line("        1 -> Err(self.${fe}()?)")
+        self.line("        _ -> fail ${w}.Fault.InvalidInput(\"result tag\")")
+        self.line("    }")
+        self.line("    Ok(value)")
+    } else if k == "bang" {
+        let fo = self.dec(sh.a, pkg, decls)?
+        let tyText = self.render(t, pkg, decls)?
+        self.line("    let tag = self.r.u8()?")
+        self.line("    let value: ${tyText} = match tag.toInt() {")
+        self.line("        0 -> Ok(self.${fo}()?)")
+        self.line("        1 -> Err(${w}.Failure { text: self.r.string()? })")
+        self.line("        _ -> fail ${w}.Fault.InvalidInput(\"result tag\")")
+        self.line("    }")
+        self.line("    Ok(value)")
+    } else if k == "arr" {
+        let f = self.dec(sh.a, pkg, decls)?
+        let elemText = self.render(sh.a, pkg, decls)?
+        self.line("    let n = self.r.len()?")
+        self.line("    let mut out = Array.empty[${elemText}]()")
+        self.line("    let mut i: usize = 0")
+        self.line("    for i < n {")
+        self.line("        self.r.enter()?")
+        self.line("        out.push(self.${f}()?)")
+        self.line("        self.r.leave()")
+        self.line("        i = i + 1")
+        self.line("    }")
+        self.line("    out")
+    } else if k == "named" {
+        self.decodeNamed(sh.pkg, sh.name, decls)?
+    } else {
+        fail oops("a borrow cannot cross the boundary: ${t}")
+    }
+}
+
+fn Emitter.decodeNamed(mut self, pkg: String, name: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let w = self.alias(wirePkg)
+    let d = findDecl(decls, pkg, name) || fail oops("type ${name} is not in the schema")
+    let tyText = self.render(name, pkg, decls)?
+    match d.variants {
+        Some(variants) -> {
+            self.line("    let tag = self.r.u32()?")
+            self.line("    match tag {")
+            let mut idx = 0
+            for va in variants {
+                let payload = va.payload || Array.empty[Member]()
+                if payload.len() == 0 {
+                    self.line("        ${idx} -> ${tyText}.${va.name}")
+                } else {
+                    self.line("        ${idx} -> {")
+                    let mut j = 0
+                    let mut binds = Array.empty[String]()
+                    for m in payload {
+                        let f = self.dec(m.ty, pkg, decls)?
+                        self.line("            let p${j} = self.${f}()?")
+                        binds.push("p${j}")
+                        j = j + 1
+                    }
+                    self.line("            ${tyText}.${va.name}(${array.join(&binds, ", ")})")
+                    self.line("        }")
+                }
+                idx = idx + 1
+            }
+            self.line("        _ -> fail ${w}.Fault.InvalidInput(\"variant tag of ${name}\")")
+            self.line("    }")
+        }
+        None -> {
+            let fields = d.fields || Array.empty[Member]()
+            if fields.len() == 0 {
+                self.line("    ${tyText} {}")
+            } else {
+                let mut inits = Array.empty[String]()
+                for m in fields {
+                    let f = self.dec(m.ty, pkg, decls)?
+                    self.line("    let f_${m.name} = self.${f}()?")
+                    inits.push("${m.name}: f_${m.name}")
+                }
+                self.line("    ${tyText} { ${array.join(&inits, ", ")} }")
+            }
+        }
+    }
+}
+
+fn Emitter.text(self) -> String {
+    let body = array.join(&self.lines, "\n")
+    let mut head = Array.empty[String]()
+    for e in self.imports.entries() {
+        if body.contains("${e.value}.") {
+            head.push("import ${e.value} from ${e.key}")
+        }
+    }
+    let sorted = array.sortedBy(&head, (a: &String, b: &String) => a.compareTo(b))
+    let mut all = Array.empty[String]()
+    all.push("// Generated by sgxgen. Do not edit.")
+    for h in sorted {
+        all.push(h)
+    }
+    for l in self.lines {
+        all.push(l)
+    }
+    array.join(&all, "\n").concat("\n")
+}
+
+// ---- boundary model --------------------------------------------------------
+pub type Call = {
+    pub decl Decl
+    pub id Int
+    pub params Array[Member]
+    pub ret String
+}
+
+fn calls(decls: &Array[Decl], pkg: String, attr: String, firstId: Int) -> Result[Array[Call], GenError] {
+    let mut out = Array.empty[Call]()
+    let mut id = firstId
+    for d in decls {
+        if d.kind == "fn" && d.package == pkg && hasAttr(d, attr) {
+            let params = d.params.with((v) => v.clone()) || Array.empty[Member]()
+            if params.len() == 0 {
+                fail oops("${d.name}: the first parameter must be the state or context borrow")
+            }
+            let mut rest = Array.empty[Member]()
+            let mut i: usize = 1
+            for i < params.len() {
+                rest.push(params.get(i) || fail oops("param"))
+                i = i + 1
+            }
+            let ret = returnType(d.signature)
+            out.push(Call {
+                decl: d.clone()
+                id: id
+                params: rest
+                ret: ret
+            })
+            id = id + 1
+        }
+    }
+    out
+}
+
+fn initDecl(decls: &Array[Decl], pkg: String) -> Result[Decl, GenError] {
+    for d in decls {
+        if d.kind == "fn" && d.package == pkg && hasAttr(d, "sgx.init") {
+            return d.clone()
+        }
+    }
+    fail oops("no @sgx.init function in ${pkg}")
+}
+
+fn contextDecl(decls: &Array[Decl], pkg: String) -> Result[Decl, GenError] {
+    for d in decls {
+        if d.kind == "type" && d.package == pkg && hasAttr(d, "sgx.hostContext") {
+            return d.clone()
+        }
+    }
+    fail oops("no @sgx.hostContext type in ${pkg}")
+}
+
+fn Emitter.encodeArgs(mut self, params: &Array[Member], pkg: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let w = self.alias(wirePkg)
+    self.line("    let mut enc = KgEnc { w: ${w}.Writer.new() }")
+    for m in params {
+        let f = self.enc(m.ty, pkg, decls)?
+        self.line("    enc.${f}(${m.name})")
+    }
+}
+
+fn Emitter.decodeArgs(mut self, params: &Array[Member], pkg: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let w = self.alias(wirePkg)
+    self.line("    let mut dec = KgDec { r: ${w}.Reader.new(msg) }")
+    for m in params {
+        let f = self.dec(m.ty, pkg, decls)?
+        self.line("    let ${m.name} = dec.${f}()?")
+    }
+    self.line("    dec.r.finish()?")
+}
+
+fn Emitter.paramList(mut self, params: &Array[Member], pkg: String, decls: &Array[Decl]) -> Result[String, GenError] {
+    let mut parts = Array.empty[String]()
+    for m in params {
+        parts.push("${m.name}: ${self.render(m.ty, pkg, decls)?}")
+    }
+    array.join(&parts, ", ")
+}
+
+fn argNames(params: &Array[Member]) -> String {
+    let mut parts = Array.empty[String]()
+    for m in params {
+        parts.push(m.name)
+    }
+    array.join(&parts, ", ")
+}
+
+// ---- enclave side ----------------------------------------------------------
+fn genDispatch(decls: &Array[Decl], encPkg: String, ecalls: &Array[Call], init: &Decl) -> Result[String, GenError] {
+    let mut e = Emitter.new(encPkg)
+    let w = e.alias(wirePkg)
+    let rt = e.alias(runtimePkg)
+    let initRet = returnType(init.signature)
+    let initShape = shape(initRet, encPkg, decls)?
+    e.prelude()
+    let stateText = match initShape.kind {
+        "bang" -> e.render(initShape.a, encPkg, decls)?
+        _ -> e.render(initRet, encPkg, decls)?
+    }
+    e.line("")
+    e.line("/// The enclave state behind the fixed ABI; created once by `${init.name}`.")
+    e.line("pub type Instance = {")
+    e.line("    pub state ${stateText}")
+    e.line("}")
+    e.line("")
+    e.line("pub fn kgInit(rt: ${rt}.Runtime) -> Result[Instance, ${w}.Fault] {")
+    if initShape.kind == "bang" {
+        e.line("    let state = ${init.name}(rt) || (err) => fail ${w}.Fault.InvalidInput(\"init failed\")")
+    } else {
+        e.line("    let state = ${init.name}(rt)")
+    }
+    e.line("    Instance { state: state }")
+    e.line("}")
+    e.line("")
+    e.line("pub fn kgDispatch(inst: &Instance, id: Int, msg: Bytes) -> Result[Bytes, ${w}.Fault] {")
+    e.line("    match id {")
+    for c in ecalls {
+        e.line("        ${c.id} -> kgCall_${c.decl.name}(inst, msg)")
+    }
+    e.line("        _ -> fail ${w}.Fault.Unknown(id)")
+    e.line("    }")
+    e.line("}")
+    for c in ecalls {
+        e.line("")
+        e.line("fn kgCall_${c.decl.name}(inst: &Instance, msg: Bytes) -> Result[Bytes, ${w}.Fault] {")
+        e.decodeArgs(&c.params, encPkg, decls)?
+        let args = argNames(&c.params)
+        e.line("    let result = ${c.decl.name}(&inst.state${sep(args)})")
+        e.line("    let mut enc = KgEnc { w: ${w}.Writer.new() }")
+        let f = e.enc(c.ret, encPkg, decls)?
+        e.line("    enc.${f}(result)")
+        e.line("    enc.finish()")
+        e.line("}")
+    }
+    e.emitHelpers(decls)?
+    e.text()
+}
+
+fn genOutside(decls: &Array[Decl], encPkg: String, hostPkg: String, ocalls: &Array[Call]) -> Result[String, GenError] {
+    let mut e = Emitter.new("${encPkg}/outside")
+    let w = e.alias(wirePkg)
+    let rt = e.alias(runtimePkg)
+    e.prelude()
+    for c in ocalls {
+        let params = e.paramList(&c.params, hostPkg, decls)?
+        let retText = e.render(c.ret, hostPkg, decls)?
+        e.line("")
+        e.line("/// Calls the host's `${c.decl.name}`; the reply is decoded and checked before it is returned.")
+        e.line("pub fn try${cap(c.decl.name)}(rt: ${rt}.Runtime${sep(params)}) -> Result[${retText}, ${w}.Fault] {")
+        e.encodeArgs(&c.params, hostPkg, decls)?
+        e.line("    let reply = rt.ocall(${c.id}, enc.finish())?")
+        e.line("    let mut dec = KgDec { r: ${w}.Reader.new(reply) }")
+        let f = e.dec(c.ret, hostPkg, decls)?
+        e.line("    let value = dec.${f}()?")
+        e.line("    dec.r.finish()?")
+        if isResultShape(c.ret, hostPkg, decls)? {
+            e.line("    Ok(value)")
+        } else {
+            e.line("    value")
+        }
+        e.line("}")
+        e.line("")
+        e.line("pub fn ${c.decl.name}(rt: ${rt}.Runtime${sep(params)}) -> ${retText}! {")
+        e.line("    match try${cap(c.decl.name)}(rt${sep(argNames(&c.params))}) {")
+        e.line("        Ok(v) -> v")
+        e.line("        Err(f) -> fail f")
+        e.line("    }")
+        e.line("}")
+    }
+    e.emitHelpers(decls)?
+    e.text()
+}
+
+// ---- host side -------------------------------------------------------------
+fn enterExtra(mode: String) -> String {
+    if mode == "sim" {
+        ""
+    } else {
+        ", self.handlers"
+    }
+}
+
+fn genBridge(decls: &Array[Decl], mode: String, encPkg: String, hostPkg: String, bridgePkg: String, ecalls: &Array[Call], ocalls: &Array[Call], ctx: &Decl) -> Result[String, GenError] {
+    let mut e = Emitter.new(bridgePkg)
+    let w = e.alias(wirePkg)
+    let enc = e.alias(encPkg)
+    let hp = e.alias(hostPkg)
+    if mode != "sim" && mode != "hw" {
+        fail oops("mode must be sim or hw")
+    }
+    e.prelude()
+    e.line("")
+    e.line("/// Boundary fault or the application's own error.")
+    e.line("pub type CallError[E] = Boundary(fault: ${w}.Fault) | App(error: E)")
+    e.line("")
+    e.line("pub fn CallError[E].message(self) -> String {")
+    e.line("    match self {")
+    e.line("        Boundary(f) -> f.message()")
+    e.line("        App(_) -> \"application error\"")
+    e.line("    }")
+    e.line("}")
+    e.line("")
+    if mode == "sim" {
+        let rt = e.alias(runtimePkg)
+        e.line("/// A loaded enclave (simulation backend: the enclave package runs in this process).")
+        e.line("pub type Enclave = {")
+        e.line("    inst ${enc}.Instance")
+        e.line("}")
+        e.line("")
+        e.line("pub fn Enclave.create(ctx: ${hp}.${ctx.name}) -> Result[Enclave, ${w}.Fault] {")
+        e.line("    let port = (id: Int, msg: Bytes) => kgOcall(&ctx, id, msg)")
+        e.line("    let runtime = ${rt}.Runtime.new(true, port)")
+        e.line("    let inst = ${enc}.kgInit(runtime)?")
+        e.line("    Enclave { inst: inst }")
+        e.line("}")
+    } else {
+        let hostAlias = e.alias(hostRuntimePkg)
+        let fsAlias = e.alias("std/fs")
+        e.line("/// A loaded enclave (hardware backend: the image runs under /dev/sgx_enclave).")
+        e.line("pub type Enclave = {")
+        e.line("    inst ${hostAlias}.Loaded")
+        e.line("    handlers ${hostAlias}.Handlers")
+        e.line("}")
+        e.line("")
+        e.line("/// Loads the signed image; `log` receives the enclave's debug output (fd, bytes).")
+        e.line("pub fn Enclave.load(ctx: ${hp}.${ctx.name}, files: ${fsAlias}.Files, sgxsPath: String, sigPath: String, log: escaping fn(Int, Bytes) -> Void) -> Result[Enclave, ${w}.Fault] {")
+        e.line("    let port = (id: Int, msg: Bytes) => kgOcall(&ctx, id, msg)")
+        e.line("    let handlers = ${hostAlias}.Handlers { ocall: port, log: log }")
+        e.line("    let loaded = ${hostAlias}.load(files, sgxsPath, sigPath, handlers) || (f) => fail ${w}.Fault.Unavailable(f.message())")
+        e.line("    Enclave { inst: loaded, handlers: handlers }")
+        e.line("}")
+        e.line("")
+        e.line("/// Whether this machine can run the hardware backend.")
+        e.line("pub fn available() -> ${hostAlias}.Availability {")
+        e.line("    ${hostAlias}.available()")
+        e.line("}")
+    }
+    e.line("")
+    e.line("fn kgOcall(ctx: &${hp}.${ctx.name}, id: Int, msg: Bytes) -> Result[Bytes, ${w}.Fault] {")
+    e.line("    match id {")
+    for c in ocalls {
+        e.line("        ${c.id} -> kgHandle_${c.decl.name}(ctx, msg)")
+    }
+    e.line("        _ -> fail ${w}.Fault.Unknown(id)")
+    e.line("    }")
+    e.line("}")
+    for c in ocalls {
+        e.line("")
+        e.line("fn kgHandle_${c.decl.name}(ctx: &${hp}.${ctx.name}, msg: Bytes) -> Result[Bytes, ${w}.Fault] {")
+        e.decodeArgs(&c.params, hostPkg, decls)?
+        let args = argNames(&c.params)
+        e.line("    let result = ${hp}.${c.decl.name}(ctx${sep(args)})")
+        e.line("    let mut enc = KgEnc { w: ${w}.Writer.new() }")
+        let f = e.enc(c.ret, hostPkg, decls)?
+        e.line("    enc.${f}(result)")
+        e.line("    enc.finish()")
+        e.line("}")
+    }
+    for c in ecalls {
+        if hasAttr(&c.decl, "sgx.private") {
+            continue
+        }
+        let params = e.paramList(&c.params, encPkg, decls)?
+        let name = c.decl.name
+        let tryName = "try${cap(name)}"
+        let args = argNames(&c.params)
+        let retShape = shape(c.ret, encPkg, decls)?
+        e.line("")
+        e.line("/// Enters the enclave and runs `${name}`; boundary faults and the application's error are kept apart.")
+        if retShape.kind == "res" {
+            let okText = e.render(retShape.a, encPkg, decls)?
+            let errText = e.render(retShape.b, encPkg, decls)?
+            e.line("pub fn Enclave.${tryName}(self${sep(params)}) -> Result[${okText}, CallError[${errText}]] {")
+            e.line("    let reply = kgEnter_${name}(&self.inst${enterExtra(mode)}${sep(args)}) || (f) => fail CallError.Boundary(f)")
+            e.line("    match reply {")
+            e.line("        Ok(v) -> v")
+            e.line("        Err(err) -> fail CallError.App(err)")
+            e.line("    }")
+            e.line("}")
+        } else if retShape.kind == "bang" {
+            let okText = e.render(retShape.a, encPkg, decls)?
+            e.line("pub fn Enclave.${tryName}(self${sep(params)}) -> Result[${okText}, CallError[${w}.Failure]] {")
+            e.line("    let reply = kgEnter_${name}(&self.inst${enterExtra(mode)}${sep(args)}) || (f) => fail CallError.Boundary(f)")
+            e.line("    match reply {")
+            e.line("        Ok(v) -> v")
+            e.line("        Err(err) -> fail CallError.App(err)")
+            e.line("    }")
+            e.line("}")
+            e.line("")
+            e.line("pub fn Enclave.${name}(self${sep(params)}) -> ${okText}! {")
+            e.line("    match self.${tryName}(${args}) {")
+            e.line("        Ok(v) -> v")
+            e.line("        Err(CallError.Boundary(f)) -> fail f")
+            e.line("        Err(CallError.App(err)) -> fail err")
+            e.line("    }")
+            e.line("}")
+        } else {
+            let okText = e.render(c.ret, encPkg, decls)?
+            e.line("pub fn Enclave.${tryName}(self${sep(params)}) -> Result[${okText}, ${w}.Fault] {")
+            e.line("    kgEnter_${name}(&self.inst${enterExtra(mode)}${sep(args)})")
+            e.line("}")
+            e.line("")
+            e.line("pub fn Enclave.${name}(self${sep(params)}) -> ${okText}! {")
+            e.line("    match self.${tryName}(${args}) {")
+            e.line("        Ok(v) -> v")
+            e.line("        Err(f) -> fail f")
+            e.line("    }")
+            e.line("}")
+        }
+        e.line("")
+        let retText = e.render(c.ret, encPkg, decls)?
+        if mode == "sim" {
+            e.line("fn kgEnter_${name}(inst: &${enc}.Instance${sep(params)}) -> Result[${retText}, ${w}.Fault] {")
+            e.encodeArgs(&c.params, encPkg, decls)?
+            e.line("    let reply = ${enc}.kgDispatch(inst, ${c.id}, enc.finish())?")
+        } else {
+            let hostAlias = e.alias(hostRuntimePkg)
+            e.line("fn kgEnter_${name}(inst: &${hostAlias}.Loaded, handlers: ${hostAlias}.Handlers${sep(params)}) -> Result[${retText}, ${w}.Fault] {")
+            e.encodeArgs(&c.params, encPkg, decls)?
+            e.line("    let reply = ${hostAlias}.call(inst, ${c.id}, enc.finish(), handlers)?")
+        }
+        e.line("    let mut dec = KgDec { r: ${w}.Reader.new(reply) }")
+        let f = e.dec(c.ret, encPkg, decls)?
+        e.line("    let value = dec.${f}()?")
+        e.line("    dec.r.finish()?")
+        if isResultShape(c.ret, encPkg, decls)? {
+            e.line("    Ok(value)")
+        } else {
+            e.line("    value")
+        }
+        e.line("}")
+    }
+    e.emitHelpers(decls)?
+    e.text()
+}
+
+// ---- main ------------------------------------------------------------------
+/// Entry file of the enclave image: initializes the instance once and parks in the runtime's loop.
+fn genEntry(encPkg: String) -> String {
+    let mut e = Emitter.new(encPkg)
+    e.line("import kg_enc from ${encPkg}")
+    e.line("import kg_trts from github.com/kigumi-dev/exp/sgx/trts")
+    e.line("")
+    e.line("let inst = kg_enc.kgInit(kg_trts.runtime()) || (f) => kg_trts.crash(f.message())")
+    e.line("kg_trts.serve(&inst, (inst: &kg_enc.Instance, id: Int, msg: Bytes) => kg_enc.kgDispatch(inst, id, msg))")
+    array.join(&e.lines, "\n").concat("\n")
+}
+
+/// std packages an enclave cannot use: their bare implementations panic on hardware, and under the
+/// simulation backend they would quietly reach the host instead. Host services go through `@sgx.ocall`.
+fn forbidden(path: String) -> String? {
+    if path == "std/fs" {
+        return Some("the enclave has no file system")
+    }
+    if path == "std/net" {
+        return Some("the enclave has no network")
+    }
+    if path == "std/shell" {
+        return Some("the enclave cannot run processes")
+    }
+    if path == "std/dl" {
+        return Some("the enclave cannot load libraries")
+    }
+    if path == "std/os" {
+        return Some("the enclave has no process environment")
+    }
+    if path == "std/time" {
+        return Some("the enclave has no clock, and host time is untrusted")
+    }
+    if path == "std/entropy" {
+        return Some("that is the host's CSPRNG; use `rt.randomBytes(n)` (RDRAND)")
+    }
+    None
+}
+
+/// Rejects enclave source that reaches for the host directly. Without this the mistake is invisible:
+/// the simulation backend runs the enclave package in the host process, so `time.now()` returns the
+/// host clock and only the real hardware aborts.
+fn checkEnclaveSources(files: fs.Files, dir: String) -> Void! {
+    let entries = files.list(fs.Path.fromString(dir)?)?
+    for entry in entries {
+        let name = entry.toString()
+        if !name.endsWith(".kg") || name.endsWith("dispatch.kg") {
+            continue
+        }
+        let body = files.read(entry)?
+        for line in text.lines(body) {
+            let trimmed = line.trim()
+            if trimmed.startsWith("import ") {
+                let parts = trimmed.split(" from ")
+                let target = (parts.get(1) || "").trim()
+                match forbidden(target) {
+                    Some(why) -> fail oops("${name}: an enclave cannot import ${target}: ${why}. Declare a host function with @sgx.ocall and call it through `outside`.")
+                    None -> {}
+                }
+            }
+            if trimmed.contains("random.fromClock(") {
+                fail oops("${name}: `random.fromClock` seeds from the clock, which the enclave does not have. Use `rt.randomBytes(n)` (RDRAND).")
+            }
+        }
+    }
+}
+
+fn run(args: os.Args, files: fs.Files) -> Void! {
+    if args.len() < 8 {
+        fail oops("usage: sgxgen <schema.json> <sim|hw> <enclavePkg> <hostPkg> <bridgePkg> <enclaveDir> <bridgeDir> [enclaveEntryDir]")
+    }
+    let schemaPath = args.get(1) || ""
+    let mode = args.get(2) || ""
+    let encPkg = args.get(3) || ""
+    let hostPkg = args.get(4) || ""
+    let bridgePkg = args.get(5) || ""
+    let encDir = args.get(6) || ""
+    let bridgeDir = args.get(7) || ""
+    let textJson = files.read(fs.Path.fromString(schemaPath)?)?
+    let Schema {
+        formatVersion: version
+        declarations: decls
+    } = json.decode[Schema](textJson)?
+    if version != schemaFormatVersion {
+        fail oops("schema.json is formatVersion ${version}, not ${schemaFormatVersion}")
+    }
+    checkEnclaveSources(files, encDir)?
+    let init = initDecl(&decls, encPkg)?
+    let ctx = contextDecl(&decls, hostPkg)?
+    let mut ecalls = calls(&decls, encPkg, "sgx.ecall", 1)?
+    let privates = calls(&decls, encPkg, "sgx.private", 1001)?
+    for p in privates {
+        ecalls.push(p)
+    }
+    let ocalls = calls(&decls, hostPkg, "sgx.ocall", 1)?
+    let dispatch = genDispatch(&decls, encPkg, &ecalls, &init)?
+    let outside = genOutside(&decls, encPkg, hostPkg, &ocalls)?
+    let bridge = genBridge(&decls, mode, encPkg, hostPkg, bridgePkg, &ecalls, &ocalls, &ctx)?
+    files.writeText(fs.Path.fromString("${encDir}/dispatch.kg")?, dispatch)?
+    files.mkdir(fs.Path.fromString("${encDir}/outside")?)?
+    files.writeText(fs.Path.fromString("${encDir}/outside/outside.kg")?, outside)?
+    files.mkdir(fs.Path.fromString(bridgeDir)?)?
+    files.writeText(fs.Path.fromString("${bridgeDir}/bridge.kg")?, bridge)?
+    if mode == "hw" {
+        let entryDir = args.get(8) || fail oops("hw mode needs <enclaveEntryDir>")
+        files.mkdir(fs.Path.fromString(entryDir)?)?
+        files.writeText(fs.Path.fromString("${entryDir}/main.kg")?, genEntry(encPkg))?
+    }
+    print "sgxgen: ${ecalls.len()} ecalls, ${ocalls.len()} ocalls"
+}
+
+run(host.args(), host.files())?

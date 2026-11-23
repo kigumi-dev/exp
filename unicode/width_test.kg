@@ -1,0 +1,121 @@
+import test from std/test
+
+test "ascii is one cell" {
+    test.expectEq(width('a'), 1)?
+    test.expectEq(width('Z'), 1)?
+    test.expectEq(width(' '), 1)?
+    test.expectEq(width('~'), 1)?
+}
+
+test "control characters take no cells" {
+    test.expectEq(width('\u{0}'), 0)?
+    test.expectEq(width('\u{1b}'), 0)?
+    test.expectEq(width('\u{7f}'), 0)?
+}
+
+test "cjk is two cells" {
+    test.expectEq(width('あ'), 2)?
+    test.expectEq(width('漢'), 2)?
+    test.expectEq(width('한'), 2)?
+    test.expectEq(width('？'), 2)?
+}
+
+test "latin accents are one cell" {
+    test.expectEq(width('é'), 1)?
+    test.expectEq(width('ü'), 1)?
+}
+
+test "combining marks take no cells" {
+    test.expectEq(width('\u{301}'), 0)?
+    test.expectEq(width('\u{fe0f}'), 0)?
+}
+
+test "emoji are two cells" {
+    test.expectEq(width('\u{1f600}'), 2)?
+}
+
+test "string width sums the characters" {
+    test.expectEq(stringWidth(&"abc"), 3)?
+    test.expectEq(stringWidth(&"あい"), 4)?
+    test.expectEq(stringWidth(&"aあb"), 4)?
+    test.expectEq(stringWidth(&""), 0)?
+}
+
+test "combining sequence measures as its base" {
+    test.expectEq(stringWidth(&"e\u{301}"), 1)?
+}
+
+test "wide emoji outside the old blocks are two cells" {
+    test.expectEq(width('\u{1f680}'), 2)?
+    test.expectEq(width('\u{231a}'), 2)?
+    test.expectEq(width('\u{2705}'), 2)?
+    test.expectEq(width('\u{2b50}'), 2)?
+    test.expectEq(width('\u{1f7e2}'), 2)?
+    test.expectEq(width('\u{1fa77}'), 2)?
+    test.expectEq(width('\u{1f004}'), 2)?
+}
+
+test "narrow symbols the old table called wide are one cell" {
+    test.expectEq(width('\u{1f321}'), 1)?
+    test.expectEq(width('\u{1f5a5}'), 1)?
+    test.expectEq(width('\u{3248}'), 1)?
+}
+
+test "kana, khitan and nushu beyond the old ranges are two cells" {
+    test.expectEq(width('\u{1b000}'), 2)?
+    test.expectEq(width('\u{18b00}'), 2)?
+    test.expectEq(width('\u{1b170}'), 2)?
+}
+
+test "format characters take no cells" {
+    test.expectEq(width('\u{feff}'), 0)?
+    test.expectEq(width('\u{ad}'), 0)?
+    test.expectEq(width('\u{2060}'), 0)?
+    test.expectEq(width('\u{2066}'), 0)?
+    test.expectEq(width('\u{202a}'), 0)?
+    test.expectEq(width('\u{2028}'), 0)?
+    test.expectEq(width('\u{200b}'), 0)?
+    test.expectEq(width('\u{e0041}'), 0)?
+}
+
+test "marks inside wide blocks take no cells" {
+    test.expectEq(width('\u{3099}'), 0)?
+    test.expectEq(width('\u{309a}'), 0)?
+    test.expectEq(width('\u{302a}'), 0)?
+    test.expectEq(width('\u{16fe4}'), 0)?
+    test.expectEq(stringWidth(&"か\u{3099}"), 2)?
+}
+
+test "marks of other scripts take no cells" {
+    test.expectEq(width('\u{94d}'), 0)?
+    test.expectEq(width('\u{5c1}'), 0)?
+    test.expectEq(width('\u{2de0}'), 0)?
+    test.expectEq(stringWidth(&"\u{5e9}\u{5c1}"), 1)?
+}
+
+test "conjoining hangul vowels and finals take no cells" {
+    test.expectEq(width('\u{1100}'), 2)?
+    test.expectEq(width('\u{1161}'), 0)?
+    test.expectEq(width('\u{11a8}'), 0)?
+    test.expectEq(width('\u{d7b0}'), 0)?
+    test.expectEq(stringWidth(&"\u{1100}\u{1161}\u{11a8}"), 2)?
+}
+
+test "a byte order mark or word joiner does not widen a string" {
+    test.expectEq(stringWidth(&"\u{feff}hello"), 5)?
+    test.expectEq(stringWidth(&"a\u{2060}b"), 2)?
+}
+
+test "tab is zero cells, so callers must expand it first" {
+    test.expectEq(width('\t'), 0)?
+}
+
+test "a wide emoji string measures its terminal advance" {
+    test.expectEq(stringWidth(&"\u{1f680} deploy"), 9)?
+    test.expectEq(stringWidth(&"\u{2b50}\u{2b50}\u{2b50}"), 6)?
+}
+
+test "unassigned and private use scalars are one cell" {
+    test.expectEq(width('\u{e000}'), 1)?
+    test.expectEq(width('\u{378}'), 1)?
+}

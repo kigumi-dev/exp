@@ -1,0 +1,69 @@
+import hex from std/encoding/hex
+import fmt from std/fmt
+import fs from std/fs
+import os from std/os
+import build from github.com/kigumi-dev/exp/sgx/build
+
+fn usage() -> build.Failure {
+    build.failure("usage: sgximage <enclave.elf> <out.sgxs> [--heap MiB] [--stack KiB] [--nssa N] [--release]")
+}
+
+fn parseInt(text: String) -> Result[Int, build.Failure] {
+    let mut v = 0
+    let bs = text.toBytes()
+    if bs.len() == 0 {
+        fail build.failure("expected a number, found empty text")
+    }
+    let mut i: usize = 0
+    for i < bs.len() {
+        let d = (bs.get(i) || 0).toInt() - 48
+        if d < 0 || d > 9 {
+            fail build.failure("expected a number, found `${text}`")
+        }
+        if v > 922337203685477580 || (v == 922337203685477580 && d > 7) {
+            fail build.failure("number `${text}` does not fit Int")
+        }
+        v = v * 10 + d
+        i = i + 1
+    }
+    v
+}
+
+/// Runs the tool; `args` starts with the program path.
+pub fn run(args: os.Args, files: fs.Files) -> Array[String]! {
+    if args.len() < 3 {
+        fail usage()
+    }
+    let elfPath = args.get(1) || ""
+    let outPath = args.get(2) || ""
+    let mut cfg = build.Config.default()
+    let mut i: usize = 3
+    for i < args.len() {
+        let flag = args.get(i) || ""
+        let value = args.get(i + 1) || ""
+        if flag == "--heap" {
+            cfg.heapMiB = parseInt(value)?
+            i = i + 2
+        } else if flag == "--stack" {
+            cfg.stackKiB = parseInt(value)?
+            i = i + 2
+        } else if flag == "--nssa" {
+            cfg.nssa = parseInt(value)?
+            i = i + 2
+        } else if flag == "--release" {
+            cfg.debug = false
+            i = i + 1
+        } else {
+            fail usage()
+        }
+    }
+    let elf = build.parse(files.readBytes(fs.Path.fromString(elfPath)?)?)?
+    let image = build.plan(&elf, &cfg)?
+    let sgxs = build.encode(&image)
+    build.writeFile(files, fs.Path.fromString(outPath)?, sgxs)?
+    let mut report = Array.empty[String]()
+    report.push("sgximage: ${image.pages.len()} pages, size 0x${fmt.hex(image.size.toU64(), 0)}, entry 0x${fmt.hex(image.entry.toU64(), 0)}, ${elf.relocations} relocations")
+    report.push("sgximage: tcs 0x${fmt.hex(image.tcsOffset.toU64(), 0)} heap 0x${fmt.hex(image.heapBase.toU64(), 0)}+0x${fmt.hex(image.heapSize.toU64(), 0)} stack top 0x${fmt.hex(image.stackTop.toU64(), 0)}")
+    report.push("mrenclave ${hex.encode(build.measure(sgxs))}")
+    report
+}

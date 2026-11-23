@@ -1,0 +1,87 @@
+import subtle from std/crypto/subtle
+import bytes from github.com/kigumi-dev/exp/sgx/bytes
+import enclave from github.com/kigumi-dev/exp/sgx/enclave
+import isa from github.com/kigumi-dev/exp/sgx/isa
+import wire from github.com/kigumi-dev/exp/sgx/wire
+
+/// Local attestation: REPORTs between enclaves on the same platform, verified with the report key
+/// that only the target enclave (or the simulation) can derive.
+pub type AttestError = Boundary(fault: wire.Fault) | Malformed(what: String) | BadMac
+
+/// What a verified REPORT says about its sender (the same fields as EGo's attestation.Report).
+pub type Report = {
+    pub data Bytes
+    pub securityVersion Int
+    pub productId Int
+    pub debug Bool
+    pub uniqueId Bytes
+    pub signerId Bytes
+}
+
+/// REPORT for the enclave described by `target`, carrying `data` (64 bytes).
+pub fn localReport(rt: enclave.Runtime, data: Bytes, target: Bytes) -> Result[Bytes, AttestError] {
+    report(target, data)
+}
+
+/// Checks that `raw` is a REPORT addressed to this enclave and returns what it says.
+pub fn verifyLocalReport(rt: enclave.Runtime, raw: Bytes) -> Result[Report, AttestError] {
+    if !verifyLocal(raw)? {
+        fail AttestError.BadMac
+    }
+    Report {
+        data: dataOf(raw)
+        securityVersion: bytes.le(raw, isa.reportIsvSvn, 2)
+        productId: bytes.le(raw, isa.reportIsvProdId, 2)
+        debug: (bytes.le(raw, isa.reportAttributes, 8) & isa.attrDebug) != 0
+        uniqueId: bytes.slice(raw, isa.reportMrEnclave, 32)
+        signerId: bytes.slice(raw, isa.reportMrSigner, 32)
+    }
+}
+
+pub fn AttestError.message(self) -> String {
+    match self {
+        Boundary(f) -> f.message()
+        Malformed(what) -> "malformed: ${what}"
+        BadMac -> "report MAC does not verify"
+    }
+}
+
+/// REPORT (432 bytes) for the enclave described by `targetInfo`, carrying `data` (64 bytes).
+pub fn report(targetInfo: Bytes, data: Bytes) -> Result[Bytes, AttestError] {
+    if targetInfo.len() != isa.sizeTargetInfo {
+        fail AttestError.Malformed("target info must be ${isa.sizeTargetInfo} bytes")
+    }
+    if data.len() != isa.sizeReportData {
+        fail AttestError.Malformed("report data must be ${isa.sizeReportData} bytes")
+    }
+    isa.ereport(targetInfo, data) || (e) => fail AttestError.Boundary(wire.Fault.Unavailable(e.message()))
+}
+
+/// TARGETINFO (512 bytes) describing the enclave that produced `report`, so it can be sent a REPORT back.
+pub fn targetInfoOf(report: Bytes) -> Result[Bytes, AttestError] {
+    if report.len() != isa.sizeReport {
+        fail AttestError.Malformed("report must be ${isa.sizeReport} bytes")
+    }
+    let mut b = bytes.Buf.new()
+    b.bytes(bytes.slice(report, isa.reportMrEnclave, 32))
+    b.bytes(bytes.slice(report, isa.reportAttributes, 16))
+    b.zeros(4)
+    b.bytes(bytes.slice(report, isa.reportMiscSelect, 4))
+    b.padTo(isa.sizeTargetInfo)
+    b.finish()
+}
+
+/// The 64 bytes of REPORTDATA the sender put in.
+pub fn dataOf(report: Bytes) -> Bytes {
+    bytes.slice(report, isa.reportData, isa.sizeReportData)
+}
+
+/// Whether `report` was produced for this enclave: its MAC must match the report key.
+pub fn verifyLocal(report: Bytes) -> Result[Bool, AttestError] {
+    if report.len() != isa.sizeReport {
+        fail AttestError.Malformed("report must be ${isa.sizeReport} bytes")
+    }
+    let key = isa.egetkey(isa.reportKeyRequest(report)) || (e) => fail AttestError.Boundary(wire.Fault.Unavailable(e.message()))
+    let expected = isa.reportMacOf(key, bytes.slice(report, 0, isa.reportKeyId))
+    subtle.constantTimeEq(expected, bytes.slice(report, isa.reportMac, 16))
+}

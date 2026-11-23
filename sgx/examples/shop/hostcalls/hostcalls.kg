@@ -1,0 +1,7 @@
+import fs from std/fs
+import sgx from github.com/kigumi-dev/exp/sgx/attr
+
+@sgx.hostContext
+pub type HostCtx = {
+    pub files fs.Files
+}

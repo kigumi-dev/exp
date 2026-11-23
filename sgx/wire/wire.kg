@@ -1,0 +1,208 @@
+/// Failure raised by the boundary itself, as opposed to the application's own errors.
+pub type Fault =
+    | EnclaveLost
+    | EnclaveCrashed
+    | InvalidInput(what: String)
+    | ReentryNotAllowed
+    | OutOfMemory
+    | Unavailable(reason: String)
+    | Exception(vector: Int, addr: Int)
+    | Busy
+    | Unknown(id: Int)
+
+pub fn Fault.message(self) -> String {
+    match self {
+        EnclaveLost -> "enclave lost"
+        EnclaveCrashed -> "enclave crashed"
+        InvalidInput(what) -> "invalid input: ${what}"
+        ReentryNotAllowed -> "ecall reentry not allowed during this ocall"
+        OutOfMemory -> "enclave out of memory"
+        Unavailable(reason) -> "sgx unavailable: ${reason}"
+        Exception(vector, addr) -> "enclave exception vector ${vector} at ${addr}"
+        Busy -> "enclave is busy"
+        Unknown(id) -> "unknown function ${id}"
+    }
+}
+
+/// Application error that crossed the boundary as text (a `T!` return of an ecall).
+pub type Failure = {
+    pub text String
+}
+
+pub fn Failure.message(self) -> String {
+    self.text
+}
+
+/// Encodes values into the little-endian wire format shared by both sides of the boundary.
+pub type Writer = {
+    mut buf Array[u8]
+}
+
+pub pure fn Writer.new() -> Writer {
+    Writer { buf: Array.empty[u8]() }
+}
+
+pub pure fn Writer.u8(mut self, v: u8) {
+    self.buf.push(v)
+}
+
+pub pure fn Writer.bool(mut self, v: Bool) {
+    if v {
+        self.buf.push(1)
+    } else {
+        self.buf.push(0)
+    }
+}
+
+fn byteAt(v: Int, shift: usize) -> u8 {
+    ((v >> shift) & 255).toU8() || 0
+}
+
+pub pure fn Writer.u32(mut self, v: Int) {
+    self.buf.push(byteAt(v, 0))
+    self.buf.push(byteAt(v, 8))
+    self.buf.push(byteAt(v, 16))
+    self.buf.push(byteAt(v, 24))
+}
+
+pub pure fn Writer.i64(mut self, v: Int) {
+    let mut shift: usize = 0
+    for shift < 64 {
+        self.buf.push(byteAt(v, shift))
+        shift = shift + 8
+    }
+}
+
+pub pure fn Writer.usize(mut self, v: usize) {
+    self.i64(v.toInt() || 0)
+}
+
+pub pure fn Writer.bytes(mut self, v: Bytes) {
+    self.u32(v.len().toInt() || 0)
+    let mut i: usize = 0
+    for i < v.len() {
+        self.buf.push(v.get(i) || 0)
+        i = i + 1
+    }
+}
+
+pub pure fn Writer.string(mut self, v: String) {
+    self.bytes(v.toBytes())
+}
+
+/// The encoded bytes; the writer is consumed.
+pub pure fn Writer.finish(move self) -> Bytes {
+    Bytes.fromArray(&self.buf)
+}
+
+/// Decodes the wire format with bounds checks on every read; a malformed input is a `Fault.InvalidInput`.
+pub type Reader = {
+    data Bytes
+    mut pos usize
+    mut depth Int
+}
+
+pub pure fn Reader.new(data: Bytes) -> Reader {
+    Reader {
+        data: data
+        pos: 0
+        depth: 0
+    }
+}
+
+pub pure fn Reader.remaining(self) -> usize {
+    self.data.len() - self.pos
+}
+
+fn bad(what: String) -> Fault {
+    Fault.InvalidInput(what)
+}
+
+pub pure fn Reader.u8(mut self) -> Result[u8, Fault] {
+    let b = self.data.get(self.pos) || fail bad("truncated")
+    self.pos = self.pos + 1
+    b
+}
+
+pub pure fn Reader.bool(mut self) -> Result[Bool, Fault] {
+    let b = self.u8()?
+    match b.toInt() {
+        0 -> false
+        1 -> true
+        _ -> fail bad("bool")
+    }
+}
+
+fn Reader.le(mut self, count: usize) -> Result[Int, Fault] {
+    let mut v: u64 = 0
+    let mut i: usize = 0
+    for i < count {
+        let b = self.u8()?
+        v = v | (b.toU64() << (i * 8))
+        i = i + 1
+    }
+    v.truncate[Int]()
+}
+
+pub pure fn Reader.u32(mut self) -> Result[Int, Fault] {
+    self.le(4)
+}
+
+pub pure fn Reader.i64(mut self) -> Result[Int, Fault] {
+    self.le(8)
+}
+
+pub pure fn Reader.usize(mut self) -> Result[usize, Fault] {
+    let v = self.i64()?
+    v.toUsize() || fail bad("negative size")
+}
+
+/// A length prefix, checked against the bytes that remain.
+pub pure fn Reader.len(mut self) -> Result[usize, Fault] {
+    let n = self.u32()?
+    let u = n.toUsize() || fail bad("length")
+    if u > self.remaining() {
+        fail bad("length exceeds input")
+    }
+    u
+}
+
+pub pure fn Reader.bytes(mut self) -> Result[Bytes, Fault] {
+    let n = self.len()?
+    if n > self.remaining() {
+        fail bad("truncated")
+    }
+    let mut out = Array.empty[u8]()
+    out.tryReserve(n) || fail Fault.OutOfMemory
+    let mut i: usize = 0
+    for i < n {
+        out.push(self.data.get(self.pos + i) || fail bad("truncated"))
+        i = i + 1
+    }
+    self.pos = self.pos + n
+    Bytes.tryFromArray(&out) || fail Fault.OutOfMemory
+}
+
+pub pure fn Reader.string(mut self) -> Result[String, Fault] {
+    let b = self.bytes()?
+    String.fromBytes(b) || fail bad("utf-8")
+}
+
+/// Enters a nested value; more than 64 levels is rejected before the stack notices.
+pub pure fn Reader.enter(mut self) -> Result[Void, Fault] {
+    if self.depth >= 64 {
+        fail bad("nesting too deep")
+    }
+    self.depth = self.depth + 1
+}
+
+pub pure fn Reader.leave(mut self) {
+    self.depth = self.depth - 1
+}
+
+/// Every byte must have been consumed; trailing data is an error.
+pub pure fn Reader.finish(self) -> Result[Void, Fault] {
+    if self.pos != self.data.len() {
+        fail bad("trailing bytes")
+    }
+}

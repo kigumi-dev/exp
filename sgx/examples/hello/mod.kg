@@ -1,0 +1,21 @@
+Module {
+    name: "hellosgx"
+    kigumi: "0.1"
+}
+
+Require {
+    name: "github.com/kigumi-dev/exp/sgx"
+    version: "v0.1.0"
+}
+
+Require {
+    name: "github.com/kigumi-dev/exp/crypto"
+    version: "v0.1.0"
+}
+
+// The linker script (`sgx/trts/enclave.lds`) defines these; the archive audit needs them named.
+Embedder { symbol: "__enclave_base" }
+
+Embedder { symbol: "__rela_dyn_start" }
+
+Embedder { symbol: "__rela_dyn_end" }

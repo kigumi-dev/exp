@@ -1,0 +1,7 @@
+#!/usr/bin/env kigumi
+
+import signtool from github.com/kigumi-dev/exp/sgx/signtool
+
+for line in signtool.run(host.args(), host.files(), host.shell())? {
+    print line
+}

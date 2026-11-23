@@ -1,0 +1,39 @@
+import bytes from github.com/kigumi-dev/exp/sgx/bytes
+import isa from github.com/kigumi-dev/exp/sgx/isa
+import wire from github.com/kigumi-dev/exp/sgx/wire
+
+/// What the CPU says this enclave is, taken from a REPORT of itself.
+pub type Identity = {
+    pub mrEnclave Bytes
+    pub mrSigner Bytes
+    pub isvProdId Int
+    pub isvSvn Int
+    pub debug Bool
+    pub simulated Bool
+}
+
+pub fn Runtime.identity(self) -> Result[Identity, wire.Fault] {
+    let report = selfReport(bytes.zeros(isa.sizeReportData))?
+    Identity {
+        mrEnclave: bytes.slice(report, isa.reportMrEnclave, 32)
+        mrSigner: bytes.slice(report, isa.reportMrSigner, 32)
+        isvProdId: bytes.le(report, isa.reportIsvProdId, 2)
+        isvSvn: bytes.le(report, isa.reportIsvSvn, 2)
+        debug: (bytes.le(report, isa.reportAttributes, 8) & isa.attrDebug) != 0
+        simulated: self.simulated
+    }
+}
+
+/// REPORT of this enclave addressed to itself, carrying `data` (64 bytes).
+pub fn selfReport(data: Bytes) -> Result[Bytes, wire.Fault] {
+    isa.ereport(bytes.zeros(isa.sizeTargetInfo), data) || (e) => fail wire.Fault.Unavailable(e.message())
+}
+
+/// Random bytes from the CPU (RDRAND) or, in simulation, `std/random`.
+pub fn randomBytes(n: usize) -> Bytes {
+    isa.randomBytes(n)
+}
+
+pub fn Runtime.randomBytes(self, n: usize) -> Bytes {
+    randomBytes(n)
+}

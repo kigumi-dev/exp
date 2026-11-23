@@ -1,0 +1,30 @@
+import hex from std/encoding/hex
+import test from std/test
+
+test "random bytes preserve every bit of an unsigned word" {
+    let highWord: u64 = 0x8000000000000001
+    let high = randomBytesWith(8, () => Some(highWord)).unwrap()
+    test.expectEq(hex.encode(high), "0100000000000080")?
+    let fullWord: u64 = 0xffffffffffffffff
+    let full = randomBytesWith(8, () => Some(fullWord)).unwrap()
+    test.expectEq(hex.encode(full), "ffffffffffffffff")?
+}
+
+test "random bytes stop at the requested length across word boundaries" {
+    let value: u64 = 0x8877665544332211
+    for n in 0..18 {
+        let data = randomBytesWith(n, () => Some(value)).unwrap()
+        test.expectEq(data.len(), n)?
+        let word = b"\x11\x22\x33\x44\x55\x66\x77\x88"
+        for i in 0..n {
+            test.expectEq(data[i], word[i % 8])?
+        }
+    }
+}
+
+test "random bytes reject an unavailable source without substituting zeros" {
+    test.expectEq(randomBytesWith(1, () => None) is None, true)?
+    test.expectEq(randomBytesWith(0, () => None).unwrap().len(), 0)?
+    let zero: u64 = 0
+    test.expectEq(hex.encode(randomBytesWith(8, () => Some(zero)).unwrap()), "0000000000000000")?
+}

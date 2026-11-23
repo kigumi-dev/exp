@@ -1,0 +1,113 @@
+import io from std/io
+import os from std/os
+import term from github.com/kigumi-dev/exp/term
+
+extern(C) {
+    fn abort()
+    fn _exit(code: i32)
+    fn kg_term_probe_segv()
+}
+
+fn say(host: os.Host, s: String) -> Void! {
+    let mut e = host.stderr()
+    io.writeAll(&mut e, s.toBytes())
+}
+
+fn report(host: os.Host) -> Void! {
+    say(host, "isTerminal=${term.isTerminal()}\n")?
+    match term.sizeChecked() {
+        Ok(s) -> say(host, "sizeChecked=${s.cols}x${s.rows}\n")?
+        Err(e) -> say(host, "sizeChecked failed: ${e.message()}\n")?
+    }
+    let s = term.size()
+    say(host, "size=${s.cols}x${s.rows}\n")?
+}
+
+fn wait(host: os.Host, showSize: Bool) -> Void! {
+    let mut n = 0
+    for n < 200 {
+        let got = term.read(host, 50)?
+        n = n + 1
+        if got.len() > 0 {
+            if showSize {
+                let s = term.size()
+                say(host, "size=${s.cols}x${s.rows}\n")?
+            }
+            if got.contains("q".toBytes()) {
+                return
+            }
+        }
+    }
+}
+
+fn main(host: os.Host) -> Void! {
+    let mode = host.args().get(1) || "info"
+    report(host)?
+    if mode == "info" {
+        return
+    }
+    let signals = host.signals()
+    let interrupt = if mode == "watch" {
+        Some(signals.watch(os.Signal.Interrupt)?)
+    } else {
+        None
+    }
+    let terminate = if mode == "watch" {
+        Some(signals.watch(os.Signal.Terminate)?)
+    } else {
+        None
+    }
+    let tty = term.open()?
+    say(host, "opened\n")?
+    if mode == "twice" {
+        match term.open() {
+            Ok(_) -> say(host, "second open succeeded\n")?
+            Err(e) -> say(host, "second open failed: ${e.message()}\n")?
+        }
+    }
+    if mode == "panic" {
+        let missing: Int? = None
+        _ = missing.expect("probe")
+    }
+    if mode == "abort" {
+        unsafe {
+            abort()
+        }
+    }
+    if mode == "segv" {
+        unsafe {
+            kg_term_probe_segv()
+        }
+    }
+    if mode == "hardexit" {
+        unsafe {
+            _exit(3)
+        }
+    }
+    if mode == "handover" {
+        term.cooked()?
+        say(host, "cooked\n")?
+        // The harness answers with a line: in cooked mode the line discipline
+        // holds the bytes back until one arrives.
+        let _ = term.read(host, 4000)?
+        term.raw()?
+        say(host, "raw again\n")?
+        wait(host, false)?
+        _ = tty.size()
+        return
+    }
+    if mode == "reopen" {
+        tty.drop()
+        let again = term.open()?
+        say(host, "reopened\n")?
+        wait(host, mode == "size")?
+        _ = again.size()
+        return
+    }
+    wait(host, mode == "size")?
+    if mode == "watch" {
+        say(host, "survived interrupt=${signals.pending(os.Signal.Interrupt)} terminate=${signals.pending(os.Signal.Terminate)}\n")?
+    }
+    _ = tty.size()
+    say(host, "returning normally\n")?
+}

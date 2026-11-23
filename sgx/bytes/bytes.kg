@@ -1,0 +1,163 @@
+import binary from std/encoding/binary
+import test from std/test
+
+/// Byte helpers shared by the enclave side and the tools. Nothing here uses `std/ffi`, so the
+/// enclave can call it, and so can `kigumi test`.
+///
+/// `le` and `slice` stay as wrappers rather than call sites moving to std directly: this module
+/// reads structures whose ranges are computed from the image, where running off the end must
+/// clamp rather than fail, while `std/binary` and `Bytes.slice` report the overrun.
+/// Little-endian value of up to 8 bytes; a range past the end reads as zero there.
+pub pure fn le(data: Bytes, off: usize, n: usize) -> Int {
+    let want = if n > 8 {
+        8
+    } else {
+        n
+    }
+    // Slice first so the read is always in range; a short tail reads as if the
+    // missing high bytes were zero.
+    let part = slice(data, off, want)
+    binary.uintLe(part, 0, part.len()).with((v) => {
+        v.toInt() || 0
+    }) || 0
+}
+
+/// Little-endian value as an unsigned 64-bit number; a range past the end is `None`.
+pub pure fn leU64(data: Bytes, off: usize, n: usize) -> u64? {
+    if n > 8 || off + n > data.len() {
+        return None
+    }
+    binary.uintLe(data, off, n)
+}
+
+/// `len` bytes from `off`; a range past the end is cut short.
+pub pure fn slice(data: Bytes, off: usize, len: usize) -> Bytes {
+    if off >= data.len() {
+        return "".toBytes()
+    }
+    let end = if off + len > data.len() {
+        data.len()
+    } else {
+        off + len
+    }
+    data.slice(off, end) || "".toBytes()
+}
+
+pub pure fn zeros(n: usize) -> Bytes {
+    Bytes.zeros(n)
+}
+
+pub pure fn roundUp(v: usize, align: usize) -> usize {
+    (v + align - 1) / align * align
+}
+
+pub pure fn nextPow2(v: usize) -> usize {
+    let mut p: usize = 4096
+    for p < v {
+        p = p * 2
+    }
+    p
+}
+
+/// Growable byte buffer. Small writes gather in `pending`; whole `Bytes` are kept as parts and
+/// joined pairwise at the end, so a large image is not copied once per part.
+pub type Buf = {
+    mut parts Array[Bytes]
+    mut pending Array[u8]
+    mut total usize
+}
+
+pub pure fn Buf.new() -> Buf {
+    Buf {
+        parts: Array.empty()
+        pending: Array.empty()
+        total: 0
+    }
+}
+
+pub pure fn Buf.len(self) -> usize {
+    self.total
+}
+
+fn Buf.flush(mut self) {
+    if self.pending.len() > 0 {
+        self.parts.push(Bytes.fromArray(&self.pending))
+        self.pending = Array.empty()
+    }
+}
+
+pub pure fn Buf.u8(mut self, v: Int) {
+    self.pending.push((v & 255).toU8() || 0)
+    self.total = self.total + 1
+}
+
+/// Writes `v` as `n` little-endian bytes; bytes past the eighth are zero.
+pub pure fn Buf.le(mut self, v: Int, n: usize) {
+    let mut i: usize = 0
+    for i < n {
+        if i < 8 {
+            self.u8(v >> (i * 8))
+        } else {
+            self.u8(0)
+        }
+        i = i + 1
+    }
+}
+
+pub pure fn Buf.bytes(mut self, v: Bytes) {
+    if v.len() < 64 {
+        let mut i: usize = 0
+        for i < v.len() {
+            self.pending.push(v.get(i) || 0)
+            i = i + 1
+        }
+        self.total = self.total + v.len()
+        return
+    }
+    self.flush()
+    self.total = self.total + v.len()
+    self.parts.push(v)
+}
+
+pub pure fn Buf.zeros(mut self, n: usize) {
+    let mut i: usize = 0
+    for i < n {
+        self.pending.push(0)
+        i = i + 1
+    }
+    self.total = self.total + n
+}
+
+/// Pads with zeros until the length is `n`; stops the program if already longer.
+pub pure fn Buf.padTo(mut self, n: usize) {
+    test.assert(self.total <= n, "Buf.padTo: already ${self.total} bytes, past ${n}")
+    self.zeros(n - self.total)
+}
+
+pub pure fn Buf.finish(move self) -> Bytes {
+    let mut b = self
+    b.flush()
+    join(b.parts)
+}
+
+fn join(parts: Array[Bytes]) -> Bytes {
+    if parts.len() == 0 {
+        return "".toBytes()
+    }
+    let mut level = parts
+    for level.len() > 1 {
+        let mut next: Array[Bytes] = Array.empty()
+        let mut i: usize = 0
+        for i < level.len() {
+            let a = level.get(i) || "".toBytes()
+            if i + 1 < level.len() {
+                next.push(a.concat(level.get(i + 1) || "".toBytes()))
+            } else {
+                next.push(a)
+            }
+            i = i + 2
+        }
+        level = next
+    }
+    level.get(0) || "".toBytes()
+}

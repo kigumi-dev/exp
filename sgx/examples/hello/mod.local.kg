@@ -1,0 +1,9 @@
+Replace {
+    name: "github.com/kigumi-dev/exp/sgx"
+    path: "../.."
+}
+
+Replace {
+    name: "github.com/kigumi-dev/exp/crypto"
+    path: "../../../crypto"
+}

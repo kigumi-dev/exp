@@ -1,0 +1,439 @@
+import array from std/array
+import test from std/test
+import text from std/text
+import fit from github.com/kigumi-dev/exp/ansi
+
+test "a plain style emits nothing" {
+    test.expectEq(plain().isPlain(), true)?
+    test.expectEq(plain().open(Profile.TrueColor), "")?
+    test.expectEq(plain().render(Profile.TrueColor, &"hi"), "hi")?
+}
+
+test "attributes become sgr parameters" {
+    let s = plain().withBold(true).withUnderline(true)
+    test.expectEq(s.open(Profile.TrueColor), "\u{1b}[1;4m")?
+}
+
+test "basic colours use the 30 and 40 ranges" {
+    test.expectEq(plain().withFg(red()).open(Profile.Basic16), "\u{1b}[31m")?
+    test.expectEq(plain().withBg(blue()).open(Profile.Basic16), "\u{1b}[44m")?
+}
+
+test "bright basic colours use the 90 range" {
+    test.expectEq(plain().withFg(Color.Basic(9)).open(Profile.Basic16), "\u{1b}[91m")?
+}
+
+test "true colour is emitted verbatim" {
+    let s = plain().withFg(Color.Rgb(10, 20, 30))
+    test.expectEq(s.open(Profile.TrueColor), "\u{1b}[38;2;10;20;30m")?
+}
+
+test "no-colour drops every colour but keeps attributes" {
+    let s = plain().withFg(Color.Rgb(255, 0, 0)).withBold(true)
+    test.expectEq(s.open(Profile.NoColor), "\u{1b}[1m")?
+}
+
+test "true colour degrades to the 256 cube" {
+    let s = plain().withFg(Color.Rgb(255, 0, 0))
+    test.expectEq(s.open(Profile.Indexed256), "\u{1b}[38;5;196m")?
+}
+
+test "true colour degrades to a basic colour" {
+    test.expectEq(plain().withFg(Color.Rgb(255, 0, 0)).open(Profile.Basic16), "\u{1b}[91m")?
+    test.expectEq(plain().withFg(Color.Rgb(0, 255, 0)).open(Profile.Basic16), "\u{1b}[92m")?
+    test.expectEq(plain().withFg(Color.Rgb(0, 0, 255)).open(Profile.Basic16), "\u{1b}[34m")?
+    test.expectEq(plain().withFg(Color.Rgb(0, 0, 0)).open(Profile.Basic16), "\u{1b}[30m")?
+}
+
+test "render closes what it opens" {
+    let got = plain().withFg(red()).render(Profile.Basic16, &"x")
+    test.expectEq(got, "\u{1b}[31mx\u{1b}[39m")?
+    test.expectEq(fit.textWidth(&got), 1)?
+}
+
+test "styled text keeps its display width" {
+    let got = plain().withBold(true).withFg(green()).render(Profile.TrueColor, &"あい")
+    test.expectEq(fit.textWidth(&got), 4)?
+}
+
+test "a frame adds one cell on every side" {
+    let mut lines = Array.empty[String]()
+    lines.push("ab")
+    lines.push("cd")
+    let out = frame(&square(), Profile.NoColor, &plain(), &lines, 2)
+    test.expectEq(out.len(), 4)?
+    test.expectEq(out.get(0) || "", "┌──┐")?
+    test.expectEq(out.get(1) || "", "│ab│")?
+    test.expectEq(out.get(3) || "", "└──┘")?
+}
+
+test "a frame pads short lines to the inner width" {
+    let mut lines = Array.empty[String]()
+    lines.push("a")
+    let out = frame(&rounded(), Profile.NoColor, &plain(), &lines, 3)
+    test.expectEq(out.get(1) || "", "│a  │")?
+    for l in out {
+        test.expectEq(fit.textWidth(&l), 5)?
+    }
+}
+
+test "a styled frame still measures as plain cells" {
+    let mut lines = Array.empty[String]()
+    lines.push("ab")
+    let edge = plain().withFg(cyan())
+    let out = frame(&thick(), Profile.Basic16, &edge, &lines, 2)
+    for l in out {
+        test.expectEq(fit.textWidth(&l), 4)?
+    }
+}
+
+type Pen = {
+    bold Bool
+    dim Bool
+    italic Bool
+    underline Bool
+    reverse Bool
+    fg String
+    bg String
+}
+
+fn defaultPen() -> Pen {
+    Pen {
+        bold: false
+        dim: false
+        italic: false
+        underline: false
+        reverse: false
+        fg: ""
+        bg: ""
+    }
+}
+
+fn penOf(bold: Bool, italic: Bool, fg: String, bg: String) -> Pen {
+    Pen {
+        bold: bold
+        dim: false
+        italic: italic
+        underline: false
+        reverse: false
+        fg: fg
+        bg: bg
+    }
+}
+
+fn keyOf(p: Pen) -> String {
+    "${p.bold}/${p.dim}/${p.italic}/${p.underline}/${p.reverse}/${p.fg}/${p.bg}"
+}
+
+fn operand(toks: &Array[String], at: Int, n: Int) -> String {
+    let mut parts = Array.empty[String]()
+    let mut k = 0
+    for k <= n {
+        parts.push(toks.get((at + k).toUsize() || 0) || "")
+        k = k + 1
+    }
+    array.join(&parts, ";")
+}
+
+fn applyParams(start: Pen, body: String) -> Pen {
+    let toks = body.split(";")
+    let n = toks.len().toInt() || 0
+    let mut pen = start
+    let mut i = 0
+    for i < n {
+        let t = toks.get(i.toUsize() || 0) || ""
+        let code = (t |> text.parseInt) || 0
+        let mut width = 0
+        if code == 38 || code == 48 {
+            width = if (toks.get((i + 1).toUsize() || 0) || "") == "5" {
+                2
+            } else {
+                4
+            }
+            let colour = operand(&toks, i, width)
+            if code == 38 {
+                pen = Pen {
+                    ..pen
+                    fg: colour
+                }
+            } else {
+                pen = Pen {
+                    ..pen
+                    bg: colour
+                }
+            }
+        } else if code == 0 {
+            pen = defaultPen()
+        } else if code == 1 {
+            pen = Pen {
+                ..pen
+                bold: true
+            }
+        } else if code == 2 {
+            pen = Pen {
+                ..pen
+                dim: true
+            }
+        } else if code == 3 {
+            pen = Pen {
+                ..pen
+                italic: true
+            }
+        } else if code == 4 {
+            pen = Pen {
+                ..pen
+                underline: true
+            }
+        } else if code == 7 {
+            pen = Pen {
+                ..pen
+                reverse: true
+            }
+        } else if code == 22 {
+            pen = Pen {
+                ..pen
+                bold: false
+            }
+            pen = Pen {
+                ..pen
+                dim: false
+            }
+        } else if code == 23 {
+            pen = Pen {
+                ..pen
+                italic: false
+            }
+        } else if code == 24 {
+            pen = Pen {
+                ..pen
+                underline: false
+            }
+        } else if code == 27 {
+            pen = Pen {
+                ..pen
+                reverse: false
+            }
+        } else if code == 39 {
+            pen = Pen {
+                ..pen
+                fg: ""
+            }
+        } else if code == 49 {
+            pen = Pen {
+                ..pen
+                bg: ""
+            }
+        } else if (code >= 30 && code <= 37) || (code >= 90 && code <= 97) {
+            pen = Pen {
+                ..pen
+                fg: t
+            }
+        } else if (code >= 40 && code <= 47) || (code >= 100 && code <= 107) {
+            pen = Pen {
+                ..pen
+                bg: t
+            }
+        }
+        i = i + 1 + width
+    }
+    pen
+}
+
+type Trace = {
+    end String
+    seen Array[String]
+}
+
+fn trace(s: &String) -> Trace {
+    let mut seen = Array.empty[String]()
+    let mut pen = defaultPen()
+    let mut body = text.StringBuilder.new()
+    let mut mode = 0
+    for c in s.chars() {
+        let p = c.toInt()
+        if mode == 2 {
+            if p >= 0x40 && p <= 0x7e {
+                if p == 0x6d {
+                    let b = body.freeze() || ""
+                    pen = applyParams(pen, if b.len() == 0 {
+                        "0"
+                    } else {
+                        b
+                    })
+                }
+                body = text.StringBuilder.new()
+                mode = 0
+            } else {
+                body.push(text.fromChar(c))
+            }
+        } else if mode == 1 {
+            mode = if p == 0x5b {
+                2
+            } else {
+                0
+            }
+        } else if p == 0x1b {
+            mode = 1
+        } else {
+            seen.push(keyOf(pen))
+        }
+    }
+    Trace {
+        end: keyOf(pen)
+        seen: seen
+    }
+}
+
+fn allSeen(t: &Trace, key: String) -> Bool {
+    let mut ok = true
+    for k in &t.seen {
+        if k != key {
+            ok = false
+        }
+    }
+    ok
+}
+
+fn outerKey(st: Style, p: Profile) -> String {
+    let t = trace(&st.open(p).concat("x"))
+    t.seen.get(0) || ""
+}
+
+test "render output is balanced for every attribute combination" {
+    let colours = Array.of[Color](Color.Default, red(), Color.Basic(12), Color.Indexed(200), Color.Rgb(1, 2, 3))
+    let profiles = Array.of[Profile](Profile.NoColor, Profile.Basic16, Profile.Indexed256, Profile.TrueColor)
+    let mut mask = 0
+    for mask < 32 {
+        let base = plain().withBold(mask % 2 == 1).withDim(mask / 2 % 2 == 1).withItalic(mask / 4 % 2 == 1).withUnderline(mask / 8 % 2 == 1).withReverse(mask / 16 % 2 == 1)
+        for fg in &colours {
+            for p in &profiles {
+                let st = base.withFg(fg).withBg(fg)
+                let got = trace(&st.render(p, &"x"))
+                test.expectEq(got.end, keyOf(defaultPen()))?
+                test.expectEq(got.seen.get(0) || "", outerKey(st, p))?
+            }
+        }
+        mask = mask + 1
+    }
+}
+
+test "render restores only what it set" {
+    let st = plain().withBold(true).withFg(red())
+    let got = trace(&"\u{1b}[3;44m".concat(st.render(Profile.Basic16, &"x")))
+    test.expectEq(got.end, keyOf(penOf(false, true, "", "44")))?
+}
+
+test "a reset inside the content does not end the outer style" {
+    let st = plain().withBold(true).withFg(red())
+    let out = st.render(Profile.Basic16, &"a\u{1b}[0mb")
+    let got = trace(&out)
+    test.expectEq(got.seen.len(), 2)?
+    test.expectEq(allSeen(&got, outerKey(st, Profile.Basic16)), true)?
+    test.expectEq(got.end, keyOf(defaultPen()))?
+}
+
+test "a bare reset inside the content does not end the outer style" {
+    let st = plain().withBg(blue())
+    let got = trace(&st.render(Profile.Basic16, &"a\u{1b}[mb"))
+    test.expectEq(allSeen(&got, outerKey(st, Profile.Basic16)), true)?
+}
+
+test "content that resets and then sets a colour keeps its own colour" {
+    let st = plain().withBold(true).withFg(red())
+    let got = trace(&st.render(Profile.Basic16, &"a\u{1b}[0;32mb"))
+    test.expectEq(got.seen.get(1) || "", keyOf(penOf(true, false, "32", "")))?
+}
+
+test "extended colour operands are not mistaken for resets" {
+    let st = plain().withBold(true)
+    let out = st.render(Profile.TrueColor, &"\u{1b}[38;5;0mx\u{1b}[48;2;0;0;0my")
+    test.expectEq(out, "\u{1b}[1m\u{1b}[38;5;0mx\u{1b}[48;2;0;0;0my\u{1b}[22m")?
+}
+
+test "styled content nested in a styled line keeps the line style" {
+    let line = plain().withBg(blue())
+    let inner = plain().withBold(true).withFg(green()).render(Profile.Basic16, &"ab")
+    let padded = inner.concat("    ")
+    let got = trace(&line.render(Profile.Basic16, &padded))
+    test.expectEq(got.seen.len(), 6)?
+    for k in &got.seen {
+        test.expectEq(k.contains("/44"), true)?
+    }
+    test.expectEq(got.end, keyOf(defaultPen()))?
+}
+
+test "nested content of the same kind gives the outer attribute back" {
+    let outer = plain().withFg(red())
+    let inner = plain().withFg(green()).render(Profile.Basic16, &"a")
+    let got = trace(&outer.render(Profile.Basic16, &inner.concat("b")))
+    test.expectEq(got.seen.get(0) || "", keyOf(Pen {
+        ..defaultPen()
+        fg: "32"
+    }))?
+    test.expectEq(got.seen.get(1) || "", keyOf(Pen {
+        ..defaultPen()
+        fg: "31"
+    }))?
+}
+
+test "a frame does not let a clipped colour reach the border" {
+    let mut lines = Array.empty[String]()
+    lines.push("\u{1b}[31mabcd\u{1b}[0m")
+    lines.push("\u{1b}[31mabcd")
+    let out = frame(&square(), Profile.NoColor, &plain(), &lines, 2)
+    for l in &out {
+        let got = trace(&l)
+        test.expectEq(got.end, keyOf(defaultPen()))?
+        test.expectEq(got.seen.get(3) || "", keyOf(defaultPen()))?
+        test.expectEq(fit.textWidth(&l), 4)?
+    }
+}
+
+test "a frame row with escapes stays closed before the right border" {
+    let mut lines = Array.empty[String]()
+    lines.push("\u{1b}[31mab")
+    let edge = plain().withFg(cyan())
+    let out = frame(&square(), Profile.Basic16, &edge, &lines, 2)
+    let row = out.get(1) || ""
+    // The body leaves red open, because that is what it was handed. Without a
+    // reset after it the red paints the right border glyph too.
+    test.expectEq(row.contains("ab\u{1b}[0m"), true)?
+    let got = trace(&row)
+    test.expectEq(got.seen.get(3) || "", keyOf(Pen {
+        ..defaultPen()
+        fg: "36"
+    }))?
+    test.expectEq(got.seen.get(1) || "", keyOf(Pen {
+        ..defaultPen()
+        fg: "31"
+    }))?
+}
+
+test "a sub-parameter colour in the content is not read as a reset" {
+    // `38:2::r:g:b` sets a colour and resets nothing. Failing to parse it and
+    // falling back to 0 reasserted the outer style over the colour just set.
+    let st = plain().withBold(true).withFg(red())
+    let out = st.render(Profile.TrueColor, "a\u{1b}[38:2::0:0:0mb")
+    test.expectEq(out.contains("38:2::0:0:0"), true)?
+    test.expectEq(out.contains("38:2::0:0:0;1;31"), false)?
+}
+
+test "a sub-parameter underline in the content is not read as a reset" {
+    let st = plain().withFg(red())
+    let out = st.render(Profile.TrueColor, "a\u{1b}[4:3mb")
+    test.expectEq(out.contains("4:3"), true)?
+    test.expectEq(out.contains("4:3;31"), false)?
+}
+
+test "an underline colour's operands are not mistaken for codes" {
+    let st = plain().withFg(red())
+    let out = st.render(Profile.TrueColor, "a\u{1b}[58;2;0;22;39mb")
+    // 22 and 39 here are blue and the green operand of 58, not resets.
+    test.expectEq(out.contains("58;2;0;22;39"), true)?
+}
+
+test "a reset in the content still brings the outer style back" {
+    let st = plain().withBold(true).withFg(red())
+    let out = st.render(Profile.TrueColor, "a\u{1b}[0mb")
+    test.expectEq(out.contains("\u{1b}[0;1;31m") || out.contains("0;1;31"), true)?
+}

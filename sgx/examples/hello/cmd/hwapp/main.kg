@@ -1,0 +1,22 @@
+#!/usr/bin/env kigumi
+
+import sgxhost from github.com/kigumi-dev/exp/sgx/host
+// Runs the enclave on real SGX hardware: loads the signed image through /dev/sgx_enclave
+// and enters it. `cmd/app` is the same program on the simulation backend.
+import hello from hellosgx/bridgehw
+import hostcalls from hellosgx/hostcalls
+
+let files = host.files()
+match sgxhost.available() {
+    sgxhost.Availability.Hardware -> print "sgx: hardware"
+    sgxhost.Availability.Unavailable(reason) -> {
+        print "sgx unavailable: ${reason}"
+        return
+    }
+}
+
+let logLine = (fd: Int, data: Bytes) => print "enclave[${fd}]: ${String.fromBytes(data) || "?"}"
+let e = hello.Enclave.load(hostcalls.HostCtx { files: files }, files, "build/enclave.sgxs", "build/enclave.sig", logLine)?
+print "loaded"
+let value = e.test("Hello Enclave.")?
+print "Returned integer from ECALL is: ${value}"

@@ -1,0 +1,25 @@
+import test from std/test
+import wire from github.com/kigumi-dev/exp/sgx/wire
+
+pub fn ocall(id: Int, msg: Bytes) -> Result[Bytes, wire.Fault] {
+    _ = id
+    _ = msg
+    fail wire.Fault.Unavailable("sgx/trts runs only inside a freestanding enclave")
+}
+
+pub fn serve[S](state: &S, handler: fn(&S, Int, Bytes) -> Result[Bytes, wire.Fault]) -> Never {
+    _ = state
+    _ = handler
+    outsideEnclave("serve")
+}
+
+pub fn crash(message: String) -> Never {
+    outsideEnclave("crash(${message})")
+}
+
+// `test.assert(false, ..)` never returns, but the checker reads it as Void; the bare loop
+// after it is what gives the block its `Never` type.
+fn outsideEnclave(what: String) -> Never {
+    test.assert(false, "sgx/trts.${what} runs only inside a freestanding enclave")
+    for {}
+}

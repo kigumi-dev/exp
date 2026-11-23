@@ -1,0 +1,95 @@
+import test from std/test
+import bigint from github.com/kigumi-dev/exp/crypto/bigint
+import bytes from github.com/kigumi-dev/exp/sgx/bytes
+import isa from github.com/kigumi-dev/exp/sgx/isa
+
+/// Inputs of a SIGSTRUCT other than the key material.
+pub type Params = {
+    pub mrenclave Bytes
+    pub debug Bool
+    pub prodId Int
+    pub isvSvn Int
+    pub date Int
+    pub xfrm Int
+}
+
+pub const modulusSize: usize = 384
+
+/// The signed part: header (128 bytes) followed by body (128 bytes).
+pub fn payload(p: &Params) -> Bytes {
+    let mut b = bytes.Buf.new()
+    b.bytes(header(p.date, p.debug))
+    b.bytes(body(p))
+    b.finish()
+}
+
+fn header(date: Int, debug: Bool) -> Bytes {
+    let mut b = bytes.Buf.new()
+    b.le(0x000000E100000006, 8)
+    b.le(0x0000000000010000, 4)
+    b.le(if debug {
+        1 << 31
+    } else {
+        0
+    }, 4)
+    b.le(0, 4)
+    b.le(date, 4)
+    b.le(0x0000006000000101, 8)
+    b.le(0x0000000100000060, 8)
+    b.le(0, 4)
+    b.padTo(128)
+    b.finish()
+}
+
+fn body(p: &Params) -> Bytes {
+    let mut b = bytes.Buf.new()
+    b.le(0, 4)
+    b.le(0xFFFFFFFF, 4)
+    b.zeros(20)
+    let attributes = isa.attrMode64 | (if p.debug {
+        isa.attrDebug
+    } else {
+        0
+    })
+    b.le(attributes, 8)
+    b.le(p.xfrm, 8)
+    b.le(-1 ^ isa.attrDebug, 8)
+    b.le(3, 8)
+    b.bytes(p.mrenclave)
+    b.zeros(32)
+    b.le(p.prodId, 2)
+    b.le(p.isvSvn, 2)
+    test.assert(b.len() == 128, "sigstruct body must be 128 bytes")
+    b.finish()
+}
+
+/// Whole SIGSTRUCT; modulus and signature are big-endian as OpenSSL gives them.
+pub fn assemble(p: &Params, modulusBe: Bytes, signatureBe: Bytes) -> Result[Bytes, Failure] {
+    if modulusBe.len() != modulusSize || signatureBe.len() != modulusSize {
+        fail failure("expected a 3072-bit modulus and signature")
+    }
+    let s = bigint.Nat.fromBytesBe(signatureBe)
+    let m = bigint.Nat.fromBytesBe(modulusBe)
+    let sq = s.mul(&s)
+    let d1 = sq.divRem(&m)
+    let d2 = d1.remainder.mul(&s).divRem(&m)
+    if d1.quotient.byteLen() > modulusSize || d2.quotient.byteLen() > modulusSize {
+        fail failure("q1 or q2 does not fit; is the exponent 3?")
+    }
+    let mut b = bytes.Buf.new()
+    b.bytes(header(p.date, p.debug))
+    b.bytes(m.toBytesLe(modulusSize))
+    b.le(3, 4)
+    b.bytes(s.toBytesLe(modulusSize))
+    b.bytes(body(p))
+    b.zeros(12)
+    b.bytes(d1.quotient.toBytesLe(modulusSize))
+    b.bytes(d2.quotient.toBytesLe(modulusSize))
+    test.assert(b.len() == isa.sizeSigstruct, "SIGSTRUCT must be ${isa.sizeSigstruct} bytes")
+    b.finish()
+}
+
+/// MRENCLAVE stored in a SIGSTRUCT.
+pub fn mrenclaveOf(sig: Bytes) -> Bytes {
+    slice(sig, 960, 32)
+}

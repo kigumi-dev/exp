@@ -1,0 +1,269 @@
+import math from std/math
+
+/// A colour, in the form the caller happened to have it.
+pub type Color =
+    | Default
+    | Basic(index: Int)
+    | Indexed(index: Int)
+    | Rgb(r: Int, g: Int, b: Int)
+
+/// What the terminal can actually show.
+pub type Profile =
+    | NoColor
+    | Basic16
+    | Indexed256
+    | TrueColor
+
+pub pure fn black() -> Color {
+    Color.Basic(0)
+}
+
+pub pure fn red() -> Color {
+    Color.Basic(1)
+}
+
+pub pure fn green() -> Color {
+    Color.Basic(2)
+}
+
+pub pure fn yellow() -> Color {
+    Color.Basic(3)
+}
+
+pub pure fn blue() -> Color {
+    Color.Basic(4)
+}
+
+pub pure fn magenta() -> Color {
+    Color.Basic(5)
+}
+
+pub pure fn cyan() -> Color {
+    Color.Basic(6)
+}
+
+pub pure fn white() -> Color {
+    Color.Basic(7)
+}
+
+/// Reduces a colour to something the profile can show. A true-colour value on
+/// a 256-colour terminal becomes the nearest entry of the fixed cube and
+/// greyscale ramp; on a 16-colour one it becomes the nearest of the 16 basic
+/// colours; with no colour at all it disappears.
+pub pure fn degrade(c: Color, p: Profile) -> Color {
+    match p {
+        NoColor -> Color.Default
+        TrueColor -> c
+        Indexed256 -> match c {
+            Rgb(r, g, b) -> Color.Indexed(nearest256(r, g, b))
+            Default -> Color.Default
+            Basic(i) -> Color.Basic(i)
+            Indexed(i) -> Color.Indexed(i)
+        }
+        Basic16 -> match c {
+            Rgb(r, g, b) -> Color.Basic(nearestBasic(r, g, b))
+            Indexed(i) -> Color.Basic(basicOf(i))
+            Default -> Color.Default
+            Basic(i) -> Color.Basic(i)
+        }
+    }
+}
+
+type Triple = {
+    r Int
+    g Int
+    b Int
+}
+
+pure fn distance(r: Int, g: Int, b: Int, t: Triple) -> Int {
+    (r - t.r) * (r - t.r) + (g - t.g) * (g - t.g) + (b - t.b) * (b - t.b)
+}
+
+/// The xterm default values. Terminals let users remap these, so they are only
+/// used to rank candidates, never to pick one of 0..15 on a 256-colour profile.
+pure fn systemColor(i: Int) -> Triple {
+    match i {
+        0 -> Triple {
+            r: 0
+            g: 0
+            b: 0
+        }
+        1 -> Triple {
+            r: 205
+            g: 0
+            b: 0
+        }
+        2 -> Triple {
+            r: 0
+            g: 205
+            b: 0
+        }
+        3 -> Triple {
+            r: 205
+            g: 205
+            b: 0
+        }
+        4 -> Triple {
+            r: 0
+            g: 0
+            b: 238
+        }
+        5 -> Triple {
+            r: 205
+            g: 0
+            b: 205
+        }
+        6 -> Triple {
+            r: 0
+            g: 205
+            b: 205
+        }
+        7 -> Triple {
+            r: 229
+            g: 229
+            b: 229
+        }
+        8 -> Triple {
+            r: 127
+            g: 127
+            b: 127
+        }
+        9 -> Triple {
+            r: 255
+            g: 0
+            b: 0
+        }
+        10 -> Triple {
+            r: 0
+            g: 255
+            b: 0
+        }
+        11 -> Triple {
+            r: 255
+            g: 255
+            b: 0
+        }
+        12 -> Triple {
+            r: 92
+            g: 92
+            b: 255
+        }
+        13 -> Triple {
+            r: 255
+            g: 0
+            b: 255
+        }
+        14 -> Triple {
+            r: 0
+            g: 255
+            b: 255
+        }
+        _ -> Triple {
+            r: 255
+            g: 255
+            b: 255
+        }
+    }
+}
+
+/// The 6x6x6 colour cube starts at 16 and the 24-step greyscale ramp at 232.
+pure fn paletteColor(i: Int) -> Triple {
+    match i {
+        x if x < 16 -> systemColor(x)
+        x if x < 232 -> Triple {
+            r: levelValue((x - 16) / 36)
+            g: levelValue((x - 16) / 6 % 6)
+            b: levelValue((x - 16) % 6)
+        }
+        x -> {
+            let v = 8 + 10 * (x - 232)
+            Triple {
+                r: v
+                g: v
+                b: v
+            }
+        }
+    }
+}
+
+pure fn levelValue(l: Int) -> Int {
+    match l {
+        0 -> 0
+        _ -> 55 + l * 40
+    }
+}
+
+/// The cube level nearest to v; a tie goes to the darker level.
+pure fn level(v: Int) -> Int {
+    match math.clamp(v, 0, 255) {
+        c if c <= 47 -> 0
+        c if c <= 115 -> 1
+        c -> (c - 76) / 40 + 1
+    }
+}
+
+/// The nearest entry of the cube and greyscale ramp (16..255). A tie goes to
+/// the lower index.
+pure fn nearest256(r: Int, g: Int, b: Int) -> Int {
+    let cr = math.clamp(r, 0, 255)
+    let cg = math.clamp(g, 0, 255)
+    let cb = math.clamp(b, 0, 255)
+    let mut best = 16 + 36 * level(cr) + 6 * level(cg) + level(cb)
+    let mut bestDist = distance(cr, cg, cb, paletteColor(best))
+    let mut i = 232
+    for i < 256 {
+        let d = distance(cr, cg, cb, paletteColor(i))
+        if d < bestDist {
+            best = i
+            bestDist = d
+        }
+        i = i + 1
+    }
+    best
+}
+
+/// Picks the nearest of the 16 basic colours; a tie goes to the lower index.
+pure fn nearestBasic(r: Int, g: Int, b: Int) -> Int {
+    let cr = math.clamp(r, 0, 255)
+    let cg = math.clamp(g, 0, 255)
+    let cb = math.clamp(b, 0, 255)
+    let mut best = 0
+    let mut bestDist = distance(cr, cg, cb, systemColor(0))
+    let mut i = 1
+    for i < 16 {
+        let d = distance(cr, cg, cb, systemColor(i))
+        if d < bestDist {
+            best = i
+            bestDist = d
+        }
+        i = i + 1
+    }
+    best
+}
+
+pure fn basicOf(i: Int) -> Int {
+    let n = math.clamp(i, 0, 255)
+    if n < 16 {
+        return n
+    }
+    let t = paletteColor(n)
+    nearestBasic(t.r, t.g, t.b)
+}
+
+/// The SGR parameters that set this colour, or None for the default.
+/// `base` is 30 for foreground and 40 for background.
+pub pure fn sgr(c: Color, base: Int) -> String? {
+    match c {
+        Default -> None
+        Basic(i) -> {
+            let n = math.clamp(i, 0, 15)
+            if n < 8 {
+                Some("${base + n}")
+            } else {
+                Some("${base + 60 + n - 8}")
+            }
+        }
+        Indexed(i) -> Some("${base + 8};5;${math.clamp(i, 0, 255)}")
+        Rgb(r, g, b) -> Some("${base + 8};2;${math.clamp(r, 0, 255)};${math.clamp(g, 0, 255)};${math.clamp(b, 0, 255)}")
+    }
+}

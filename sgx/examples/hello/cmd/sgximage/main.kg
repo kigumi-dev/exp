@@ -1,0 +1,7 @@
+#!/usr/bin/env kigumi
+
+import imagetool from github.com/kigumi-dev/exp/sgx/imagetool
+
+for line in imagetool.run(host.args(), host.files())? {
+    print line
+}
