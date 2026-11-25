@@ -6,7 +6,7 @@ Module {
 
 Require {
     name: "github.com/kigumi-dev/exp/term"
-    version: "v0.1.0"
+    version: "7b7a5fc7b7329386d72749a65400404743000ba2"
 }
 
 Source { c: "native" }
