@@ -1,0 +1,19 @@
+/// The streaming hash contract used by this module's HMAC and HKDF.
+///
+/// `std/crypto/hash.Digest` keeps `update`/`finish` pure. A non-std hash
+/// cannot implement that contract after the caller-storage purity check,
+/// because streaming necessarily mutates the hasher it was given.
+pub interface Digest {
+    fn new() -> Self
+    noalloc fn blockSize() -> usize
+    noalloc fn size() -> usize
+    fn update(mut self, data: Bytes)
+    fn finish(move self) -> Bytes
+}
+
+/// Digest of `data` in one call.
+pub fn sum[D: Digest](data: Bytes) -> Bytes {
+    let mut h = D.new()
+    h.update(data)
+    h.finish()
+}

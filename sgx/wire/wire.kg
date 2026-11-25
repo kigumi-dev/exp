@@ -42,11 +42,11 @@ pub pure fn Writer.new() -> Writer {
     Writer { buf: Array.empty[u8]() }
 }
 
-pub pure fn Writer.u8(mut self, v: u8) {
+pub fn Writer.u8(mut self, v: u8) {
     self.buf.push(v)
 }
 
-pub pure fn Writer.bool(mut self, v: Bool) {
+pub fn Writer.bool(mut self, v: Bool) {
     if v {
         self.buf.push(1)
     } else {
@@ -58,14 +58,14 @@ fn byteAt(v: Int, shift: usize) -> u8 {
     ((v >> shift) & 255).toU8() || 0
 }
 
-pub pure fn Writer.u32(mut self, v: Int) {
+pub fn Writer.u32(mut self, v: Int) {
     self.buf.push(byteAt(v, 0))
     self.buf.push(byteAt(v, 8))
     self.buf.push(byteAt(v, 16))
     self.buf.push(byteAt(v, 24))
 }
 
-pub pure fn Writer.i64(mut self, v: Int) {
+pub fn Writer.i64(mut self, v: Int) {
     let mut shift: usize = 0
     for shift < 64 {
         self.buf.push(byteAt(v, shift))
@@ -73,11 +73,11 @@ pub pure fn Writer.i64(mut self, v: Int) {
     }
 }
 
-pub pure fn Writer.usize(mut self, v: usize) {
+pub fn Writer.usize(mut self, v: usize) {
     self.i64(v.toInt() || 0)
 }
 
-pub pure fn Writer.bytes(mut self, v: Bytes) {
+pub fn Writer.bytes(mut self, v: Bytes) {
     self.u32(v.len().toInt() || 0)
     let mut i: usize = 0
     for i < v.len() {
@@ -86,7 +86,7 @@ pub pure fn Writer.bytes(mut self, v: Bytes) {
     }
 }
 
-pub pure fn Writer.string(mut self, v: String) {
+pub fn Writer.string(mut self, v: String) {
     self.bytes(v.toBytes())
 }
 
@@ -118,13 +118,13 @@ fn bad(what: String) -> Fault {
     Fault.InvalidInput(what)
 }
 
-pub pure fn Reader.u8(mut self) -> Result[u8, Fault] {
+pub fn Reader.u8(mut self) -> Result[u8, Fault] {
     let b = self.data.get(self.pos) || fail bad("truncated")
     self.pos = self.pos + 1
     b
 }
 
-pub pure fn Reader.bool(mut self) -> Result[Bool, Fault] {
+pub fn Reader.bool(mut self) -> Result[Bool, Fault] {
     let b = self.u8()?
     match b.toInt() {
         0 -> false
@@ -144,21 +144,21 @@ fn Reader.le(mut self, count: usize) -> Result[Int, Fault] {
     v.truncate[Int]()
 }
 
-pub pure fn Reader.u32(mut self) -> Result[Int, Fault] {
+pub fn Reader.u32(mut self) -> Result[Int, Fault] {
     self.le(4)
 }
 
-pub pure fn Reader.i64(mut self) -> Result[Int, Fault] {
+pub fn Reader.i64(mut self) -> Result[Int, Fault] {
     self.le(8)
 }
 
-pub pure fn Reader.usize(mut self) -> Result[usize, Fault] {
+pub fn Reader.usize(mut self) -> Result[usize, Fault] {
     let v = self.i64()?
     v.toUsize() || fail bad("negative size")
 }
 
 /// A length prefix, checked against the bytes that remain.
-pub pure fn Reader.len(mut self) -> Result[usize, Fault] {
+pub fn Reader.len(mut self) -> Result[usize, Fault] {
     let n = self.u32()?
     let u = n.toUsize() || fail bad("length")
     if u > self.remaining() {
@@ -167,7 +167,7 @@ pub pure fn Reader.len(mut self) -> Result[usize, Fault] {
     u
 }
 
-pub pure fn Reader.bytes(mut self) -> Result[Bytes, Fault] {
+pub fn Reader.bytes(mut self) -> Result[Bytes, Fault] {
     let n = self.len()?
     if n > self.remaining() {
         fail bad("truncated")
@@ -183,20 +183,20 @@ pub pure fn Reader.bytes(mut self) -> Result[Bytes, Fault] {
     Bytes.tryFromArray(&out) || fail Fault.OutOfMemory
 }
 
-pub pure fn Reader.string(mut self) -> Result[String, Fault] {
+pub fn Reader.string(mut self) -> Result[String, Fault] {
     let b = self.bytes()?
     String.fromBytes(b) || fail bad("utf-8")
 }
 
 /// Enters a nested value; more than 64 levels is rejected before the stack notices.
-pub pure fn Reader.enter(mut self) -> Result[Void, Fault] {
+pub fn Reader.enter(mut self) -> Result[Void, Fault] {
     if self.depth >= 64 {
         fail bad("nesting too deep")
     }
     self.depth = self.depth + 1
 }
 
-pub pure fn Reader.leave(mut self) {
+pub fn Reader.leave(mut self) {
     self.depth = self.depth - 1
 }
 

@@ -18,7 +18,7 @@ pub pure fn xor(a: Bytes, b: Bytes) -> Bytes? {
 }
 
 /// Appends every byte of data to out.
-pub pure fn append(out: &mut Array[u8], data: Bytes) {
+pub fn append(out: &mut Array[u8], data: Bytes) {
     let mut i: usize = 0
     for i < data.len() {
         out.push(data[i])

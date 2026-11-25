@@ -1,8 +1,8 @@
-import hash from std/crypto/hash
+import digest from github.com/kigumi-dev/exp/crypto/digest
 import bytes from github.com/kigumi-dev/exp/crypto/bytes
 import hmac from github.com/kigumi-dev/exp/crypto/hmac
 
-/// HKDF (RFC 5869) over any `hash.Digest`.
+/// HKDF (RFC 5869) over any `digest.Digest`.
 pub type HkdfError = {
     pub text String
 }
@@ -13,7 +13,7 @@ pub fn HkdfError.message(self) -> String {
 
 /// Extract step: a pseudorandom key of one digest from the input keying material.
 /// An empty salt means HashLen zero bytes, as RFC 5869 §2.2 specifies.
-pub pure fn extract[D: hash.Digest](salt: Bytes, ikm: Bytes) -> Bytes {
+pub fn extract[D: digest.Digest](salt: Bytes, ikm: Bytes) -> Bytes {
     let s = if salt.len() == 0 {
         Bytes.zeros(D.size())
     } else {
@@ -24,7 +24,7 @@ pub pure fn extract[D: hash.Digest](salt: Bytes, ikm: Bytes) -> Bytes {
 
 /// Expand step: length bytes of output keyed by prk and bound to info.
 /// Fails when length exceeds the RFC 5869 §2.3 limit of 255 digests.
-pub pure fn expand[D: hash.Digest](prk: Bytes, info: Bytes, length: usize) -> Result[Bytes, HkdfError] {
+pub fn expand[D: digest.Digest](prk: Bytes, info: Bytes, length: usize) -> Result[Bytes, HkdfError] {
     let n = D.size()
     if length > n * 255 {
         return Err(HkdfError { text: "hkdf: requested length exceeds 255 digests" })
@@ -51,6 +51,6 @@ pub pure fn expand[D: hash.Digest](prk: Bytes, info: Bytes, length: usize) -> Re
 }
 
 /// Extract followed by expand, the usual one-call form.
-pub pure fn derive[D: hash.Digest](salt: Bytes, ikm: Bytes, info: Bytes, length: usize) -> Result[Bytes, HkdfError] {
+pub fn derive[D: digest.Digest](salt: Bytes, ikm: Bytes, info: Bytes, length: usize) -> Result[Bytes, HkdfError] {
     expand[D](extract[D](salt, ikm), info, length)
 }

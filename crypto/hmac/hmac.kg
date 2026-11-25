@@ -1,21 +1,21 @@
-import hash from std/crypto/hash
+import digest from github.com/kigumi-dev/exp/crypto/digest
 import subtle from std/crypto/subtle
 import bytes from github.com/kigumi-dev/exp/crypto/bytes
 
 const ipad: u8 = 0x36
 const opad: u8 = 0x5C
 
-/// Keyed MAC over any `hash.Digest` (RFC 2104, FIPS 198-1).
-pub type Hmac[D: hash.Digest] = {
+/// Keyed MAC over any `digest.Digest` (RFC 2104, FIPS 198-1).
+pub type Hmac[D: digest.Digest] = {
     mut inner D
     outer Bytes
 }
 
 /// Key padded or hashed to one block, as RFC 2104 §2 requires.
-pure fn blockKey[D: hash.Digest](key: Bytes) -> Bytes {
+fn blockKey[D: digest.Digest](key: Bytes) -> Bytes {
     let n = D.blockSize()
     let short = if key.len() > n {
-        hash.sum[D](key)
+        digest.sum[D](key)
     } else {
         key
     }
@@ -36,7 +36,7 @@ pure fn padded(key: Bytes, pad: u8) -> Bytes {
 }
 
 /// A MAC that has consumed no message bytes yet.
-pub pure fn Hmac.new[D: hash.Digest](key: Bytes) -> Hmac[D] {
+pub fn Hmac.new[D: digest.Digest](key: Bytes) -> Hmac[D] {
     let k = blockKey[D](key)
     let mut inner = D.new()
     inner.update(padded(k, ipad))
@@ -47,12 +47,12 @@ pub pure fn Hmac.new[D: hash.Digest](key: Bytes) -> Hmac[D] {
 }
 
 /// Adds message bytes.
-pub pure fn Hmac[D: hash.Digest].update(mut self, data: Bytes) {
+pub fn Hmac[D: digest.Digest].update(mut self, data: Bytes) {
     self.inner.update(data)
 }
 
 /// The MAC of everything added so far.
-pub pure fn Hmac[D: hash.Digest].finish(move self) -> Bytes {
+pub fn Hmac[D: digest.Digest].finish(move self) -> Bytes {
     let digest = self.inner.finish()
     let mut outer = D.new()
     outer.update(self.outer)
@@ -61,13 +61,13 @@ pub pure fn Hmac[D: hash.Digest].finish(move self) -> Bytes {
 }
 
 /// MAC of data under key in one call.
-pub pure fn sum[D: hash.Digest](key: Bytes, data: Bytes) -> Bytes {
+pub fn sum[D: digest.Digest](key: Bytes, data: Bytes) -> Bytes {
     let mut m = Hmac.new[D](key)
     m.update(data)
     m.finish()
 }
 
 /// Whether tag is the MAC of data under key, compared in constant time.
-pub pure fn verify[D: hash.Digest](key: Bytes, data: Bytes, tag: Bytes) -> Bool {
+pub fn verify[D: digest.Digest](key: Bytes, data: Bytes, tag: Bytes) -> Bool {
     subtle.constantTimeEq(sum[D](key, data), tag)
 }

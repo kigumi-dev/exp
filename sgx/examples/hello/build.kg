@@ -6,7 +6,7 @@ fn configure(b: build.Builder) -> Void! {
     let host = b.hostTarget()
     let enclave = b.library("enclave", "cmd/enclave", b.target("x86_64-freestanding"))?
 
-    let script = b.file("../../trts/enclave.lds")?
+    let script = b.file("trts/enclave.lds")?
     let elf = b.runTool(b.toolchain(), "cc", Array.of("-target", "x86_64-freestanding-none", "-static", "-pie", "-nostdlib", "-Wl,--gc-sections", "-T", "$in:1", "-Wl,-e,sgx_entry", "$in:0", "-o", "$out:0"), Array.of(enclave.output(), script), Array.of("enclave.elf"), Array.empty())?
 
     // --gc-sections drops every std function the enclave never calls. The
