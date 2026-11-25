@@ -5,5 +5,5 @@ Module {
 
 Require {
     name: "github.com/kigumi-dev/exp/ansi"
-    version: "v0.1.0"
+    version: "6aaacde89c75dc5be97fb4834430fe8e9d395784"
 }
