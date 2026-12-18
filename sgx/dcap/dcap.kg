@@ -1,0 +1,71 @@
+import ffi from std/ffi
+
+pub type Failure = {
+    pub text String
+}
+
+extern(C) {
+    fn kg_sgx_dcap_available() -> i32
+    fn kg_sgx_dcap_target(out: *mut u8, cap: usize, len: *mut usize) -> i32
+    fn kg_sgx_dcap_quote_alloc(report: *const u8, report_len: usize, len: *mut usize) -> *mut u8
+    fn kg_sgx_dcap_collateral(report: *const u8, report_len: usize, len: *mut usize) -> *mut u8
+    fn free(p: *mut u8)
+}
+
+pub fn available() -> Bool {
+    unsafe {
+        kg_sgx_dcap_available() == 1
+    }
+}
+
+pub fn targetInfo() -> Result[Bytes, Failure] {
+    let mut pin = ffi.Pin.new(Array.fill(0.toU8() || 0, 512))
+    let mut len = ffi.CValue.new[usize](0)
+    let rc = unsafe {
+        kg_sgx_dcap_target(pin.ptr(), 512, len.ptr())
+    }
+    if rc != 0 {
+        fail Failure { text: "sgx_init_quote_ex failed with ${rc}" }
+    }
+    let n = len.get()
+    Ok(unsafe {
+        ffi.bytesFrom(ffi.toConst(pin.ptr()), n)
+    })
+}
+
+pub fn quote(report: Bytes) -> Result[Bytes, Failure] {
+    let mut len = ffi.CValue.new[usize](0)
+    let out = unsafe {
+        kg_sgx_dcap_quote_alloc(ffi.bytesPtr(&report), report.len(), len.ptr())
+    }
+    if ffi.isNull(ffi.toConst(out)) {
+        fail Failure { text: "sgx_get_quote_ex failed" }
+    }
+    let n = len.get()
+    let result = unsafe {
+        ffi.bytesFrom(ffi.toConst(out), n)
+    }
+    unsafe {
+        free(out)
+    }
+    Ok(result)
+}
+
+/// Lapin's `{"dcap": ...}` collateral JSON fetched through QVL.
+pub fn collateral(quote: Bytes) -> Result[Bytes, Failure] {
+    let mut len = ffi.CValue.new[usize](0)
+    let out = unsafe {
+        kg_sgx_dcap_collateral(ffi.bytesPtr(&quote), quote.len(), len.ptr())
+    }
+    if ffi.isNull(ffi.toConst(out)) {
+        fail Failure { text: "tee_qv_get_collateral failed" }
+    }
+    let n = len.get()
+    let result = unsafe {
+        ffi.bytesFrom(ffi.toConst(out), n)
+    }
+    unsafe {
+        free(out)
+    }
+    Ok(result)
+}

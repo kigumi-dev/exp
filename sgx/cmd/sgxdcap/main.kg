@@ -1,0 +1,69 @@
+import sha256 from std/crypto/sha256
+import hex from std/encoding/hex
+import io from std/io
+import {Path} from std/path
+import dcap from github.com/kigumi-dev/exp/sgx/dcap
+
+/// `target <out>` writes the QE target info; `quote <report> <out>` turns a
+/// QE-targeted REPORT into a DCAP quote.
+fn main() -> Void! {
+    let args = host.args()
+    let files = host.files()
+    if args.len() >= 3 && (args.get(1) || "") == "target" {
+        let out = args.get(2) || ""
+        let target = match dcap.targetInfo() {
+            Ok(v) -> v
+            Err(e) -> {
+                print "sgxdcap: ${e.text}"
+                return
+            }
+        }
+        let mut f = files.create(Path.fromString(out)?)?
+        io.writeAll(&mut f, target)?
+        _ = f.close()
+        print "target ${out} ${target.len()} bytes"
+        return
+    }
+    if args.len() >= 4 && (args.get(1) || "") == "collateral" {
+        let input = args.get(2) || ""
+        let out = args.get(3) || ""
+        let quote = files.readBytes(Path.fromString(input)?)?
+        let col = match dcap.collateral(quote) {
+            Ok(v) -> v
+            Err(e) -> {
+                print "sgxdcap: ${e.text}"
+                return
+            }
+        }
+        let mut f = files.create(Path.fromString(out)?)?
+        io.writeAll(&mut f, col)?
+        _ = f.close()
+        print "collateral ${out} ${col.len()} bytes"
+        return
+    }
+    if args.len() >= 4 && (args.get(1) || "") == "quote" {
+        let input = args.get(2) || ""
+        let out = args.get(3) || ""
+        let report = files.readBytes(Path.fromString(input)?)?
+        match dcap.targetInfo() {
+            Ok(_) -> {}
+            Err(e) -> {
+                print "sgxdcap: ${e.text}"
+                return
+            }
+        }
+        let quote = match dcap.quote(report) {
+            Ok(v) -> v
+            Err(e) -> {
+                print "sgxdcap: ${e.text}"
+                return
+            }
+        }
+        let mut f = files.create(Path.fromString(out)?)?
+        io.writeAll(&mut f, quote)?
+        _ = f.close()
+        print "quote ${out} ${quote.len()} bytes sha256:${hex.encode(sha256.sum(quote))}"
+        return
+    }
+    print "usage: sgxdcap target <out> | sgxdcap quote <report> <out>"
+}

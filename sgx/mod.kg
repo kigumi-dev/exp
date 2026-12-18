@@ -12,6 +12,8 @@ Source { c: "trts/libc" }
 
 Source { asm: "trts/native" }
 
-Source { c: "host/native" }
+Source { c: "host/native/enter_hosted.c" }
 
-Source { asm: "host/native" }
+Source { c: "host/native/quote_hosted.c" }
+
+Source { asm: "host/native/eenter_hosted.S" }
