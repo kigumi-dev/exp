@@ -15,3 +15,11 @@ __pycache__/
 
 /workspace.lock.kg
 /workspace.lock.kg.writing
+
+*.[mM][dD]
+*.markdown
+doc/
+docs/
+docs-new/
+documentation/
+agent-memo/
