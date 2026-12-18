@@ -2,6 +2,7 @@ import hex from std/encoding/hex
 import fmt from std/fmt
 import fs from std/fs
 import os from std/os
+import {Path} from std/path
 import build from github.com/kigumi-dev/exp/sgx/build
 
 fn usage() -> build.Failure {
@@ -57,10 +58,10 @@ pub fn run(args: os.Args, files: fs.Files) -> Array[String]! {
             fail usage()
         }
     }
-    let elf = build.parse(files.readBytes(fs.Path.fromString(elfPath)?)?)?
+    let elf = build.parse(files.readBytes(Path.fromString(elfPath)?)?)?
     let image = build.plan(&elf, &cfg)?
     let sgxs = build.encode(&image)
-    build.writeFile(files, fs.Path.fromString(outPath)?, sgxs)?
+    build.writeFile(files, Path.fromString(outPath)?, sgxs)?
     let mut report = Array.empty[String]()
     report.push("sgximage: ${image.pages.len()} pages, size 0x${fmt.hex(image.size.toU64(), 0)}, entry 0x${fmt.hex(image.entry.toU64(), 0)}, ${elf.relocations} relocations")
     report.push("sgximage: tcs 0x${fmt.hex(image.tcsOffset.toU64(), 0)} heap 0x${fmt.hex(image.heapBase.toU64(), 0)}+0x${fmt.hex(image.heapSize.toU64(), 0)} stack top 0x${fmt.hex(image.stackTop.toU64(), 0)}")

@@ -1,4 +1,5 @@
 import fs from std/fs
+import {Path} from std/path
 
 /// Tool-side byte work. The shared helpers live in `sgx/bytes`; this file adds only the failure
 /// type and the patch used when a header field is filled in after the fact.
@@ -38,7 +39,7 @@ pub pure fn patch(data: Bytes, off: usize, value: Bytes) -> Bytes {
 /// Writes `data` to `path`, looping over short writes, and reports a failure to flush.
 /// Why not `io.writeAll`: it takes the writer by value, so `File.close` cannot run afterwards
 /// and a flush error would be lost.
-pub fn writeFile(files: fs.Files, path: fs.Path, data: Bytes) -> Void! {
+pub fn writeFile(files: fs.Files, path: Path, data: Bytes) -> Void! {
     let mut file = files.create(path)?
     let mut off: usize = 0
     for off < data.len() {

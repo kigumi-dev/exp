@@ -1,6 +1,7 @@
 import hex from std/encoding/hex
 import fs from std/fs
 import os from std/os
+import {Path} from std/path
 import shell from std/shell
 import build from github.com/kigumi-dev/exp/sgx/build
 
@@ -62,11 +63,11 @@ fn modulus(sh: shell.Shell, key: String) -> Result[Bytes, build.Failure] {
 fn sign(sh: shell.Shell, files: fs.Files, key: String, payloadPath: String, sigPath: String) -> Result[Bytes, build.Failure] {
     let status = ($"openssl dgst -sha256 -sign ${key} -out ${sigPath} ${payloadPath}" |> shell.run(sh)) || (e) => fail build.failure("openssl dgst: ${e.message()}")
     shell.check(status) || (e) => fail build.failure("openssl dgst failed: ${e.message()}")
-    files.readBytes(fs.Path.fromString(sigPath) || fail build.failure("bad path")) || (e) => fail build.failure("read signature: ${e.message()}")
+    files.readBytes(Path.fromString(sigPath) || fail build.failure("bad path")) || (e) => fail build.failure("read signature: ${e.message()}")
 }
 
 fn writeFile(files: fs.Files, path: String, data: Bytes) -> Void! {
-    build.writeFile(files, fs.Path.fromString(path)?, data)
+    build.writeFile(files, Path.fromString(path)?, data)
 }
 
 /// Runs the tool; `args` starts with the program path.
@@ -107,7 +108,7 @@ pub fn run(args: os.Args, files: fs.Files, sh: shell.Shell) -> Array[String]! {
             fail usage()
         }
     }
-    let sgxs = files.readBytes(fs.Path.fromString(sgxsPath)?)?
+    let sgxs = files.readBytes(Path.fromString(sgxsPath)?)?
     let params = build.Params {
         mrenclave: build.measure(sgxs)
         debug: debug
@@ -123,7 +124,7 @@ pub fn run(args: os.Args, files: fs.Files, sh: shell.Shell) -> Array[String]! {
     let s = sign(sh, files, keyPath, payloadPath, rawSigPath)?
     let sig = build.assemble(&params, m, s)?
     writeFile(files, outPath, sig)?
-    files.remove(fs.Path.fromString(payloadPath)?)?
-    files.remove(fs.Path.fromString(rawSigPath)?)?
+    files.remove(Path.fromString(payloadPath)?)?
+    files.remove(Path.fromString(rawSigPath)?)?
     Array.of("sgxsign: mrenclave ${hex.encode(params.mrenclave)} debug ${debug} prodid ${prodId} isvsvn ${isvSvn}")
 }

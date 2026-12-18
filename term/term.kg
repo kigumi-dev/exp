@@ -1,6 +1,7 @@
 import ffi from std/ffi
 import io from std/io
 import os from std/os
+import time from std/time
 
 /// The terminal's size in character cells.
 pub type Size = {
@@ -190,5 +191,5 @@ pub fn write(host: os.Host, s: String) -> Void! {
 /// Waits up to timeoutMs for input and returns whatever arrived; empty when
 /// the wait timed out.
 pub fn read(host: os.Host, timeoutMs: Int) -> Bytes! {
-    host.stdin().readSome(timeoutMs)
+    host.stdin().readSome(time.Duration.millis(timeoutMs))
 }
