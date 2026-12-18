@@ -1,0 +1,89 @@
+import array from std/array
+
+pub type Call = {
+    pub decl Decl
+    pub id Int
+    pub params Array[Member]
+    pub ret String
+}
+
+fn calls(decls: &Array[Decl], pkg: String, attr: String, firstId: Int) -> Result[Array[Call], GenError] {
+    let mut out = Array.empty[Call]()
+    let mut id = firstId
+    for d in decls {
+        if d.kind == "fn" && d.package == pkg && hasAttr(d, attr) {
+            let params = d.params.with((v) => v.clone()) || Array.empty[Member]()
+            if params.len() == 0 {
+                fail oops("${d.name}: the first parameter must be the state or context borrow")
+            }
+            let mut rest = Array.empty[Member]()
+            let mut i: usize = 1
+            for i < params.len() {
+                rest.push(params.get(i) || fail oops("param"))
+                i = i + 1
+            }
+            let ret = returnType(d.signature)
+            out.push(Call {
+                decl: d.clone()
+                id: id
+                params: rest
+                ret: ret
+            })
+            id = id + 1
+        }
+    }
+    out
+}
+
+fn initDecl(decls: &Array[Decl], pkg: String) -> Result[Decl, GenError] {
+    for d in decls {
+        if d.kind == "fn" && d.package == pkg && hasAttr(d, "init") {
+            return d.clone()
+        }
+    }
+    fail oops("no @sgx.init function in ${pkg}")
+}
+
+fn contextDecl(decls: &Array[Decl], pkg: String) -> Result[Decl, GenError] {
+    for d in decls {
+        if d.kind == "type" && d.package == pkg && hasAttr(d, "hostContext") {
+            return d.clone()
+        }
+    }
+    fail oops("no @sgx.hostContext type in ${pkg}")
+}
+
+fn Emitter.encodeArgs(mut self, params: &Array[Member], pkg: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let w = self.alias(wirePkg)
+    self.line("    let mut enc = KgEnc { w: ${w}.Writer.new() }")
+    for m in params {
+        let f = self.enc(m.ty, pkg, decls)?
+        self.line("    enc.${f}(${m.name})")
+    }
+}
+
+fn Emitter.decodeArgs(mut self, params: &Array[Member], pkg: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let w = self.alias(wirePkg)
+    self.line("    let mut dec = KgDec { r: ${w}.Reader.new(msg) }")
+    for m in params {
+        let f = self.dec(m.ty, pkg, decls)?
+        self.line("    let ${m.name} = dec.${f}()?")
+    }
+    self.line("    dec.r.finish()?")
+}
+
+fn Emitter.paramList(mut self, params: &Array[Member], pkg: String, decls: &Array[Decl]) -> Result[String, GenError] {
+    let mut parts = Array.empty[String]()
+    for m in params {
+        parts.push("${m.name}: ${self.render(m.ty, pkg, decls)?}")
+    }
+    array.join(&parts, ", ")
+}
+
+fn argNames(params: &Array[Member]) -> String {
+    let mut parts = Array.empty[String]()
+    for m in params {
+        parts.push(m.name)
+    }
+    array.join(&parts, ", ")
+}

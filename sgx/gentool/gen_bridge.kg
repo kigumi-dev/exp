@@ -1,0 +1,161 @@
+fn enterExtra(mode: String) -> String {
+    if mode == "sim" {
+        ""
+    } else {
+        ", self.handlers"
+    }
+}
+
+fn genBridge(decls: &Array[Decl], mode: String, encPkg: String, hostPkg: String, bridgePkg: String, ecalls: &Array[Call], ocalls: &Array[Call], ctx: &Decl) -> Result[String, GenError] {
+    let mut e = Emitter.new(bridgePkg)
+    let w = e.alias(wirePkg)
+    let enc = e.alias(encPkg)
+    let hp = e.alias(hostPkg)
+    if mode != "sim" && mode != "hw" {
+        fail oops("mode must be sim or hw")
+    }
+    e.prelude()
+    e.line("")
+    e.line("/// Boundary fault or the application's own error.")
+    e.line("pub type CallError[E] = Boundary(fault: ${w}.Fault) | App(error: E)")
+    e.line("")
+    e.line("pub fn CallError[E].message(self) -> String {")
+    e.line("    match self {")
+    e.line("        Boundary(f) -> f.message()")
+    e.line("        App(_) -> \"application error\"")
+    e.line("    }")
+    e.line("}")
+    e.line("")
+    if mode == "sim" {
+        let rt = e.alias(runtimePkg)
+        e.line("/// A loaded enclave (simulation backend: the enclave package runs in this process).")
+        e.line("pub type Enclave = {")
+        e.line("    inst ${enc}.Instance")
+        e.line("}")
+        e.line("")
+        e.line("pub fn Enclave.create(ctx: ${hp}.${ctx.name}) -> Result[Enclave, ${w}.Fault] {")
+        e.line("    let port = (id: Int, msg: Bytes) => kgOcall(&ctx, id, msg)")
+        e.line("    let runtime = ${rt}.Runtime.new(true, port)")
+        e.line("    let inst = ${enc}.kgInit(runtime)?")
+        e.line("    Enclave { inst: inst }")
+        e.line("}")
+    } else {
+        let hostAlias = e.alias(hostRuntimePkg)
+        let fsAlias = e.alias("std/fs")
+        e.line("/// A loaded enclave (hardware backend: the image runs under /dev/sgx_enclave).")
+        e.line("pub type Enclave = {")
+        e.line("    inst ${hostAlias}.Loaded")
+        e.line("    handlers ${hostAlias}.Handlers")
+        e.line("}")
+        e.line("")
+        e.line("/// Loads the signed image; `log` receives the enclave's debug output (fd, bytes).")
+        e.line("pub fn Enclave.load(ctx: ${hp}.${ctx.name}, files: ${fsAlias}.Files, sgxsPath: String, sigPath: String, log: escaping fn(Int, Bytes) -> Void) -> Result[Enclave, ${w}.Fault] {")
+        e.line("    let port = (id: Int, msg: Bytes) => kgOcall(&ctx, id, msg)")
+        e.line("    let handlers = ${hostAlias}.Handlers { ocall: port, log: log }")
+        e.line("    let loaded = ${hostAlias}.load(files, sgxsPath, sigPath, handlers) || (f) => fail ${w}.Fault.Unavailable(f.message())")
+        e.line("    Enclave { inst: loaded, handlers: handlers }")
+        e.line("}")
+        e.line("")
+        e.line("/// Whether this machine can run the hardware backend.")
+        e.line("pub fn available() -> ${hostAlias}.Availability {")
+        e.line("    ${hostAlias}.available()")
+        e.line("}")
+    }
+    e.line("")
+    e.line("fn kgOcall(ctx: &${hp}.${ctx.name}, id: Int, msg: Bytes) -> Result[Bytes, ${w}.Fault] {")
+    e.line("    match id {")
+    for c in ocalls {
+        e.line("        ${c.id} -> kgHandle_${c.decl.name}(ctx, msg)")
+    }
+    e.line("        _ -> fail ${w}.Fault.Unknown(id)")
+    e.line("    }")
+    e.line("}")
+    for c in ocalls {
+        e.line("")
+        e.line("fn kgHandle_${c.decl.name}(ctx: &${hp}.${ctx.name}, msg: Bytes) -> Result[Bytes, ${w}.Fault] {")
+        e.decodeArgs(&c.params, hostPkg, decls)?
+        let args = argNames(&c.params)
+        e.line("    let result = ${hp}.${c.decl.name}(ctx${sep(args)})")
+        e.line("    let mut enc = KgEnc { w: ${w}.Writer.new() }")
+        let f = e.enc(c.ret, hostPkg, decls)?
+        e.line("    enc.${f}(result)")
+        e.line("    enc.finish()")
+        e.line("}")
+    }
+    for c in ecalls {
+        if hasAttr(&c.decl, "private") {
+            continue
+        }
+        let params = e.paramList(&c.params, encPkg, decls)?
+        let name = c.decl.name
+        let tryName = "try${cap(name)}"
+        let args = argNames(&c.params)
+        let retShape = shape(c.ret, encPkg, decls)?
+        e.line("")
+        e.line("/// Enters the enclave and runs `${name}`; boundary faults and the application's error are kept apart.")
+        if retShape.kind == "res" {
+            let okText = e.render(retShape.a, encPkg, decls)?
+            let errText = e.render(retShape.b, encPkg, decls)?
+            e.line("pub fn Enclave.${tryName}(self${sep(params)}) -> Result[${okText}, CallError[${errText}]] {")
+            e.line("    let reply = kgEnter_${name}(&self.inst${enterExtra(mode)}${sep(args)}) || (f) => fail CallError.Boundary(f)")
+            e.line("    match reply {")
+            e.line("        Ok(v) -> v")
+            e.line("        Err(err) -> fail CallError.App(err)")
+            e.line("    }")
+            e.line("}")
+        } else if retShape.kind == "bang" {
+            let okText = e.render(retShape.a, encPkg, decls)?
+            e.line("pub fn Enclave.${tryName}(self${sep(params)}) -> Result[${okText}, CallError[${w}.Failure]] {")
+            e.line("    let reply = kgEnter_${name}(&self.inst${enterExtra(mode)}${sep(args)}) || (f) => fail CallError.Boundary(f)")
+            e.line("    match reply {")
+            e.line("        Ok(v) -> v")
+            e.line("        Err(err) -> fail CallError.App(err)")
+            e.line("    }")
+            e.line("}")
+            e.line("")
+            e.line("pub fn Enclave.${name}(self${sep(params)}) -> ${okText}! {")
+            e.line("    match self.${tryName}(${args}) {")
+            e.line("        Ok(v) -> v")
+            e.line("        Err(CallError.Boundary(f)) -> fail f")
+            e.line("        Err(CallError.App(err)) -> fail err")
+            e.line("    }")
+            e.line("}")
+        } else {
+            let okText = e.render(c.ret, encPkg, decls)?
+            e.line("pub fn Enclave.${tryName}(self${sep(params)}) -> Result[${okText}, ${w}.Fault] {")
+            e.line("    kgEnter_${name}(&self.inst${enterExtra(mode)}${sep(args)})")
+            e.line("}")
+            e.line("")
+            e.line("pub fn Enclave.${name}(self${sep(params)}) -> ${okText}! {")
+            e.line("    match self.${tryName}(${args}) {")
+            e.line("        Ok(v) -> v")
+            e.line("        Err(f) -> fail f")
+            e.line("    }")
+            e.line("}")
+        }
+        e.line("")
+        let retText = e.render(c.ret, encPkg, decls)?
+        if mode == "sim" {
+            e.line("fn kgEnter_${name}(inst: &${enc}.Instance${sep(params)}) -> Result[${retText}, ${w}.Fault] {")
+            e.encodeArgs(&c.params, encPkg, decls)?
+            e.line("    let reply = ${enc}.kgDispatch(inst, ${c.id}, enc.finish())?")
+        } else {
+            let hostAlias = e.alias(hostRuntimePkg)
+            e.line("fn kgEnter_${name}(inst: &${hostAlias}.Loaded, handlers: ${hostAlias}.Handlers${sep(params)}) -> Result[${retText}, ${w}.Fault] {")
+            e.encodeArgs(&c.params, encPkg, decls)?
+            e.line("    let reply = ${hostAlias}.call(inst, ${c.id}, enc.finish(), handlers)?")
+        }
+        e.line("    let mut dec = KgDec { r: ${w}.Reader.new(reply) }")
+        let f = e.dec(c.ret, encPkg, decls)?
+        e.line("    let value = dec.${f}()?")
+        e.line("    dec.r.finish()?")
+        if isResultShape(c.ret, encPkg, decls)? {
+            e.line("    Ok(value)")
+        } else {
+            e.line("    value")
+        }
+        e.line("}")
+    }
+    e.emitHelpers(decls)?
+    e.text()
+}

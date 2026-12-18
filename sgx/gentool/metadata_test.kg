@@ -1,0 +1,68 @@
+import json from std/json
+import test from std/test
+
+fn attributed(name: String, attrs: Array[Attr]) -> Decl {
+    Decl {
+        package: "example/enclave"
+        kind: "fn"
+        name: name
+        signature: "fn ${name}(state: &State) -> Void"
+        attributes: Some(attrs)
+        params: Some(Array.of(Member {
+            name: "state"
+            ty: "&State"
+        }))
+        fields: None
+        variants: None
+    }
+}
+
+fn metadata(alias: String, name: String) -> Attr {
+    Attr {
+        name: "${alias}.${name}"
+        canonicalName: "${attrPkg}.${name}"
+        args: None
+    }
+}
+
+test "SGX metadata uses resolved names for every boundary marker" {
+    for name in ["ecall", "private", "ocall", "init", "hostContext"] {
+        let d = attributed("entry", Array.of(metadata("renamed", name)))
+        test.expectEq(hasAttr(&d, name), true)?
+        let copied = d.clone()
+        test.expectEq(hasAttr(&copied, name), true)?
+        test.expectEq(hasAttr(&d, "other"), false)?
+    }
+}
+
+test "a source alias named sgx does not identify another metadata package" {
+    let attr = Attr {
+        name: "sgx.ecall"
+        canonicalName: "example/other.ecall"
+        args: None
+    }
+    let d = attributed("entry", Array.of(attr))
+    test.expectEq(hasAttr(&d, "ecall"), false)?
+}
+
+test "schema JSON preserves canonical metadata independently of spelling" {
+    let attr = json.decode[Attr]("{\"name\":\"renamed.ocall\",\"canonicalName\":\"github.com/kigumi-dev/exp/sgx/attr.ocall\",\"schemaId\":\"github.com/kigumi-dev/exp/sgx/attr#fn:ocall\",\"args\":[]}")?
+    let d = attributed("outside", Array.of(attr))
+    test.expectEq(hasAttr(&d, "ocall"), true)?
+}
+
+test "old schema metadata fails instead of silently dropping calls" {
+    test.expectEq(json.decode[Attr]("{\"name\":\"sgx.ocall\",\"args\":[]}") is Err(_), true)?
+}
+
+test "call collection retains canonical metadata when assigning IDs" {
+    let decls = Array.of(attributed("one", Array.of(metadata("alias", "ecall"))), attributed("two", Array.of(metadata("alias", "ecall"))), attributed("privateCall", Array.of(metadata("other", "private"))))
+    let selected = calls(&decls, "example/enclave", "ecall", 1)?
+    test.expectEq(selected.len(), 2)?
+    test.expectEq(selected[0].id, 1)?
+    test.expectEq(selected[1].id, 2)?
+    let privateCalls = calls(&decls, "example/enclave", "private", 1001)?
+    test.expectEq(privateCalls.len(), 1)?
+    test.expectEq(privateCalls[0].id, 1001)?
+    test.expectEq(hasAttr(&privateCalls[0].decl, "private"), true)?
+}

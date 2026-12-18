@@ -1,0 +1,199 @@
+import text from std/text
+
+fn charsToString(cs: &Array[Char]) -> String {
+    let mut out = ""
+    for c in cs {
+        out = out.concat(text.fromChar(c))
+    }
+    out
+}
+
+fn splitTopLevel(s: String) -> Array[String] {
+    let mut parts = Array.empty[String]()
+    let mut depth = 0
+    let mut cur = Array.empty[Char]()
+    for c in s.chars() {
+        if c == '[' {
+            depth = depth + 1
+            cur.push(c)
+        } else if c == ']' {
+            depth = depth - 1
+            cur.push(c)
+        } else if c == ',' && depth == 0 {
+            parts.push(charsToString(&cur).trim())
+            cur = Array.empty[Char]()
+        } else {
+            cur.push(c)
+        }
+    }
+    let last = charsToString(&cur).trim()
+    if !last.isEmpty() {
+        parts.push(last)
+    }
+    parts
+}
+
+fn isPrim(name: String) -> Bool {
+    name == "Int"
+        || name == "i64"
+        || name == "i32"
+        || name == "usize"
+        || name == "u8"
+        || name == "Bool"
+        || name == "String"
+        || name == "Bytes"
+}
+
+fn shape(s: String, pkg: String, decls: &Array[Decl]) -> Result[Shape, GenError] {
+    let t = s.trim()
+    if t == "Void" {
+        return leaf("unit", "Void", "")
+    }
+    if t.startsWith("&") {
+        return nested("ref", t.sliceBytes(1, t.len()) || "", "")
+    }
+    if t.endsWith("?") {
+        return nested("opt", t.sliceBytes(0, t.len() - 1) || "", "")
+    }
+    if t.endsWith("!") {
+        return nested("bang", t.sliceBytes(0, t.len() - 1) || "", "")
+    }
+    match text.indexOf(t, '[') {
+        Some(open) -> {
+            let head = t.sliceBytes(0, open) || ""
+            let inner = t.sliceBytes(open + 1, t.len() - 1) || ""
+            let args = splitTopLevel(inner)
+            if head == "Array" && args.len() == 1 {
+                return nested("arr", args.get(0) || "", "")
+            }
+            if head == "Option" && args.len() == 1 {
+                return nested("opt", args.get(0) || "", "")
+            }
+            if head == "Result" && args.len() == 2 {
+                return nested("res", args.get(0) || "", args.get(1) || "")
+            }
+            fail oops("unsupported generic type at the boundary: ${t}")
+        }
+        None -> {
+            if isPrim(t) {
+                return leaf("prim", t, "")
+            }
+            resolveNamed(t, pkg, decls)
+        }
+    }
+}
+
+fn resolveNamed(t: String, pkg: String, decls: &Array[Decl]) -> Result[Shape, GenError] {
+    match text.indexOf(t, '.') {
+        Some(dot) -> {
+            let alias = t.sliceBytes(0, dot) || ""
+            let name = t.sliceBytes(dot + 1, t.len()) || ""
+            for d in decls {
+                if d.kind == "type" && d.name == name && d.package.endsWith(alias) {
+                    return leaf("named", d.name, d.package)
+                }
+            }
+            fail oops("type ${t} is not declared in the schema")
+        }
+        None -> {
+            for d in decls {
+                if d.kind == "type" && d.name == t && d.package == pkg {
+                    return leaf("named", d.name, d.package)
+                }
+            }
+            for d in decls {
+                if d.kind == "type" && d.name == t {
+                    return leaf("named", d.name, d.package)
+                }
+            }
+            fail oops("type ${t} is not declared in the schema")
+        }
+    }
+}
+
+pure fn Attr.clone(self) -> Attr {
+    Attr {
+        name: self.name
+        canonicalName: self.canonicalName
+        args: self.args.with((v) => v.clone())
+    }
+}
+
+pure fn Variant.clone(self) -> Variant {
+    Variant {
+        name: self.name
+        payload: self.payload.with((v) => v.clone())
+    }
+}
+
+pure fn Decl.clone(self) -> Decl {
+    Decl {
+        package: self.package
+        kind: self.kind
+        name: self.name
+        signature: self.signature
+        attributes: self.attributes.with((v) => v.cloneWith((a) => a.clone()))
+        params: self.params.with((v) => v.clone())
+        fields: self.fields.with((v) => v.clone())
+        variants: self.variants.with((v) => v.cloneWith((x) => x.clone()))
+    }
+}
+
+fn findDecl(decls: &Array[Decl], pkg: String, name: String) -> Decl? {
+    for d in decls {
+        if d.kind == "type" && d.package == pkg && d.name == name {
+            return Some(d.clone())
+        }
+    }
+    None
+}
+
+fn hasAttr(d: &Decl, name: String) -> Bool {
+    let found = d.attributes.with((attrs) => {
+        for a in attrs {
+            if a.canonicalName == "${attrPkg}.${name}" {
+                return true
+            }
+        }
+        false
+    })
+    match found {
+        Some(hit) -> hit
+        None -> false
+    }
+}
+
+fn returnType(sig: String) -> String {
+    let marker = " -> "
+    let mut i: usize = 0
+    let mut found: usize? = None
+    for i + marker.len() <= sig.len() {
+        if sig.matchesAt(marker, i) {
+            found = Some(i)
+        }
+        i = i + 1
+    }
+    match found {
+        Some(at) -> (sig.sliceBytes(at + marker.len(), sig.len()) || "Void").trim()
+        None -> "Void"
+    }
+}
+
+fn lastSegment(path: String) -> String {
+    let parts = path.split("/")
+    parts.last() || path
+}
+
+fn cap(s: String) -> String {
+    let first = s.sliceBytes(0, 1) || ""
+    let rest = s.sliceBytes(1, s.len()) || ""
+    first.toUpper().concat(rest)
+}
+
+fn sep(s: String) -> String {
+    if s.isEmpty() {
+        ""
+    } else {
+        ", ${s}"
+    }
+}

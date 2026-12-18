@@ -1,0 +1,89 @@
+import json from std/json
+
+const attrPkg: String = "github.com/kigumi-dev/exp/sgx/attr"
+
+const wirePkg: String = "github.com/kigumi-dev/exp/sgx/wire"
+const hostRuntimePkg: String = "github.com/kigumi-dev/exp/sgx/host"
+const runtimePkg: String = "github.com/kigumi-dev/exp/sgx/enclave"
+
+/// The only `kigumi schema` output shape this tool reads.
+const schemaFormatVersion: Int = 1
+
+pub type Attr = {
+    pub name String
+    /// Resolved metadata function name, independent of its import alias.
+    pub canonicalName String
+    pub args Array[String]?
+}
+
+pub type Member = {
+    pub name String
+
+    pub ty String {
+        json.name("type")
+    }
+}
+
+pub type Variant = {
+    pub name String
+    pub payload Array[Member]?
+}
+
+pub type Decl = {
+    pub package String
+    pub kind String
+    pub name String
+    pub signature String
+    pub attributes Array[Attr]?
+    pub params Array[Member]?
+    pub fields Array[Member]?
+    pub variants Array[Variant]?
+}
+
+/// What `kigumi schema` prints around the declarations. Only `declarations` is read; the
+/// toolchain block is there for whoever debugs a generated file.
+pub type Schema = {
+    pub formatVersion Int
+    pub declarations Array[Decl]
+}
+
+/// One level of a type expression; `a` and `b` are the source text of the sub-types.
+pub type Shape = {
+    pub kind String
+    pub name String
+    pub pkg String
+    pub a String
+    pub b String
+}
+
+pub type GenError = {
+    pub text String
+}
+
+pub fn GenError.message(self) -> String {
+    self.text
+}
+
+fn oops(t: String) -> GenError {
+    GenError { text: t }
+}
+
+fn leaf(kind: String, name: String, pkg: String) -> Shape {
+    Shape {
+        kind: kind
+        name: name
+        pkg: pkg
+        a: ""
+        b: ""
+    }
+}
+
+fn nested(kind: String, a: String, b: String) -> Shape {
+    Shape {
+        kind: kind
+        name: ""
+        pkg: ""
+        a: a
+        b: b
+    }
+}

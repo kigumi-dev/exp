@@ -1,0 +1,58 @@
+import fs from std/fs
+import {Path} from std/path
+import text from std/text
+
+/// std packages an enclave cannot use: their bare implementations panic on hardware, and under the
+/// simulation backend they would quietly reach the host instead. Host services go through `@sgx.ocall`.
+fn forbidden(path: String) -> String? {
+    if path == "std/fs" {
+        return Some("the enclave has no file system")
+    }
+    if path == "std/net" {
+        return Some("the enclave has no network")
+    }
+    if path == "std/shell" {
+        return Some("the enclave cannot run processes")
+    }
+    if path == "std/dl" {
+        return Some("the enclave cannot load libraries")
+    }
+    if path == "std/os" {
+        return Some("the enclave has no process environment")
+    }
+    if path == "std/time" {
+        return Some("the enclave has no clock, and host time is untrusted")
+    }
+    if path == "std/entropy" {
+        return Some("that is the host's CSPRNG; use `rt.randomBytes(n)` (RDRAND)")
+    }
+    None
+}
+
+/// Rejects enclave source that reaches for the host directly. Without this the mistake is invisible:
+/// the simulation backend runs the enclave package in the host process, so `time.now()` returns the
+/// host clock and only the real hardware aborts.
+fn checkEnclaveSources(files: fs.Files, dir: String) -> Void! {
+    let entries = files.list(Path.fromString(dir)?)?
+    for entry in entries {
+        let name = entry.toString()
+        if !name.endsWith(".kg") || name.endsWith("dispatch.kg") {
+            continue
+        }
+        let body = files.read(entry)?
+        for line in text.lines(body) {
+            let trimmed = line.trim()
+            if trimmed.startsWith("import ") {
+                let parts = trimmed.split(" from ")
+                let target = (parts.get(1) || "").trim()
+                match forbidden(target) {
+                    Some(why) -> fail oops("${name}: an enclave cannot import ${target}: ${why}. Declare a host function with @sgx.ocall and call it through `outside`.")
+                    None -> {}
+                }
+            }
+            if trimmed.contains("random.fromClock(") {
+                fail oops("${name}: `random.fromClock` seeds from the clock, which the enclave does not have. Use `rt.randomBytes(n)` (RDRAND).")
+            }
+        }
+    }
+}

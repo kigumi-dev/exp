@@ -1,0 +1,446 @@
+import array from std/array
+import map from std/map
+import text from std/text
+
+/// Collects the lines of one generated file and the helper functions its types need.
+pub type Emitter = {
+    pkg String
+    mut lines Array[String]
+    mut imports map.Map[String, String]
+    mut helpers map.Map[String, Bool]
+    mut pending Array[String]
+    mut pendingPkg Array[String]
+}
+
+fn Emitter.new(pkg: String) -> Emitter {
+    Emitter {
+        pkg: pkg
+        lines: Array.empty[String]()
+        imports: map.empty[String, String]()
+        helpers: map.empty[String, Bool]()
+        pending: Array.empty[String]()
+        pendingPkg: Array.empty[String]()
+    }
+}
+
+fn Emitter.line(mut self, s: String) {
+    self.lines.push(s)
+}
+
+/// The encoder and decoder records every generated file owns; helpers are their methods so a `mut self`
+/// call can forward the exclusive access, which a `&mut` parameter passed to another function cannot.
+fn Emitter.prelude(mut self) {
+    let w = self.alias(wirePkg)
+    self.line("")
+    self.line("type KgEnc = {")
+    self.line("    mut w ${w}.Writer")
+    self.line("}")
+    self.line("")
+    self.line("fn KgEnc.finish(move self) -> Bytes {")
+    self.line("    let KgEnc { w } = self")
+    self.line("    w.finish()")
+    self.line("}")
+    self.line("")
+    self.line("type KgDec = {")
+    self.line("    mut r ${w}.Reader")
+    self.line("}")
+}
+
+/// The import alias of a package as seen from this file; the current package needs none.
+fn Emitter.alias(mut self, pkg: String) -> String {
+    if pkg == self.pkg {
+        return ""
+    }
+    match self.imports.get(pkg) {
+        Some(a) -> a
+        None -> {
+            let base = text.replace(lastSegment(pkg), "-", "_")
+            let mut name = "kg_${base}"
+            let mut n = 2
+            for self.aliasTaken(name) {
+                name = "kg_${base}${n}"
+                n = n + 1
+            }
+            self.imports.set(pkg, name)
+            name
+        }
+    }
+}
+
+fn Emitter.aliasTaken(self, name: String) -> Bool {
+    for v in self.imports.values() {
+        if v == name {
+            return true
+        }
+    }
+    false
+}
+
+/// The type as written in the generated file.
+fn Emitter.render(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[String, GenError] {
+    let sh = shape(t, pkg, decls)?
+    let k = sh.kind
+    if k == "prim" || k == "unit" {
+        return sh.name
+    }
+    if k == "named" {
+        let a = self.alias(sh.pkg)
+        if a.isEmpty() {
+            return sh.name
+        }
+        return "${a}.${sh.name}"
+    }
+    if k == "opt" {
+        return "${self.render(sh.a, pkg, decls)?}?"
+    }
+    if k == "bang" {
+        return "Result[${self.render(sh.a, pkg, decls)?}, ${self.alias(wirePkg)}.Failure]"
+    }
+    if k == "res" {
+        return "Result[${self.render(sh.a, pkg, decls)?}, ${self.render(sh.b, pkg, decls)?}]"
+    }
+    if k == "arr" {
+        return "Array[${self.render(sh.a, pkg, decls)?}]"
+    }
+    fail oops("a borrow cannot cross the boundary: ${t}")
+}
+
+/// The type of a value as the encoder receives it: a `T!` return is still the open `Result[T, Error]` there.
+fn Emitter.renderEnc(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[String, GenError] {
+    let sh = shape(t, pkg, decls)?
+    if sh.kind == "bang" {
+        return "${self.render(sh.a, pkg, decls)?}!"
+    }
+    self.render(t, pkg, decls)
+}
+
+fn isResultShape(t: String, pkg: String, decls: &Array[Decl]) -> Result[Bool, GenError] {
+    let sh = shape(t, pkg, decls)?
+    sh.kind == "res" || sh.kind == "bang"
+}
+
+fn mangle(t: String, pkg: String, decls: &Array[Decl]) -> Result[String, GenError] {
+    let sh = shape(t, pkg, decls)?
+    let k = sh.kind
+    if k == "prim" || k == "unit" {
+        return sh.name
+    }
+    if k == "named" {
+        return "${text.replace(text.replace(lastSegment(sh.pkg), ".", "_"), "-", "_")}_${sh.name}"
+    }
+    if k == "res" {
+        return "res_${mangle(sh.a, pkg, decls)?}_${mangle(sh.b, pkg, decls)?}"
+    }
+    "${k}_${mangle(sh.a, pkg, decls)?}"
+}
+
+/// Names the encode helper of t and queues its definition.
+fn Emitter.enc(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[String, GenError] {
+    let key = mangle(t, pkg, decls)?
+    if !self.helpers.contains(key) {
+        self.helpers.set(key, true)
+        self.pending.push(t)
+        self.pendingPkg.push(pkg)
+    }
+    "kgEnc_${key}"
+}
+
+fn Emitter.dec(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[String, GenError] {
+    let key = mangle(t, pkg, decls)?
+    if !self.helpers.contains(key) {
+        self.helpers.set(key, true)
+        self.pending.push(t)
+        self.pendingPkg.push(pkg)
+    }
+    "kgDec_${key}"
+}
+
+fn Emitter.emitHelpers(mut self, decls: &Array[Decl]) -> Result[Void, GenError] {
+    for self.pending.len() > 0 {
+        let batch = self.pending.clone()
+        let pkgs = self.pendingPkg.clone()
+        self.pending = Array.empty[String]()
+        self.pendingPkg = Array.empty[String]()
+        let mut i: usize = 0
+        for i < batch.len() {
+            self.emitHelper(batch.get(i) || "", pkgs.get(i) || "", decls)?
+            i = i + 1
+        }
+    }
+}
+
+fn Emitter.emitHelper(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let w = self.alias(wirePkg)
+    let key = mangle(t, pkg, decls)?
+    let tyText = self.render(t, pkg, decls)?
+    let encText = self.renderEnc(t, pkg, decls)?
+    self.line("")
+    self.line("fn KgEnc.kgEnc_${key}(mut self, v: ${encText}) {")
+    self.encodeBody(t, pkg, decls)?
+    self.line("}")
+    self.line("")
+    self.line("fn KgDec.kgDec_${key}(mut self) -> Result[${tyText}, ${w}.Fault] {")
+    self.decodeBody(t, pkg, decls)?
+    self.line("}")
+}
+
+fn Emitter.encodeBody(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let sh = shape(t, pkg, decls)?
+    let k = sh.kind
+    if k == "unit" {
+        self.line("    _ = v")
+    } else if k == "prim" {
+        let name = sh.name
+        if name == "u8" {
+            self.line("    self.w.u8(v)")
+        } else if name == "Bool" {
+            self.line("    self.w.bool(v)")
+        } else if name == "usize" {
+            self.line("    self.w.usize(v)")
+        } else if name == "i32" {
+            self.line("    self.w.i64(v.toInt())")
+        } else if name == "String" {
+            self.line("    self.w.string(v)")
+        } else if name == "Bytes" {
+            self.line("    self.w.bytes(v)")
+        } else {
+            self.line("    self.w.i64(v)")
+        }
+    } else if k == "opt" {
+        let f = self.enc(sh.a, pkg, decls)?
+        self.line("    match v {")
+        self.line("        Some(x) -> {")
+        self.line("            self.w.u8(1)")
+        self.line("            self.${f}(x)")
+        self.line("        }")
+        self.line("        None -> self.w.u8(0)")
+        self.line("    }")
+    } else if k == "res" {
+        let fo = self.enc(sh.a, pkg, decls)?
+        let fe = self.enc(sh.b, pkg, decls)?
+        self.line("    match v {")
+        self.line("        Ok(x) -> {")
+        self.line("            self.w.u8(0)")
+        self.line("            self.${fo}(x)")
+        self.line("        }")
+        self.line("        Err(e) -> {")
+        self.line("            self.w.u8(1)")
+        self.line("            self.${fe}(e)")
+        self.line("        }")
+        self.line("    }")
+    } else if k == "bang" {
+        let fo = self.enc(sh.a, pkg, decls)?
+        self.line("    match v {")
+        self.line("        Ok(x) -> {")
+        self.line("            self.w.u8(0)")
+        self.line("            self.${fo}(x)")
+        self.line("        }")
+        self.line("        Err(e) -> {")
+        self.line("            self.w.u8(1)")
+        self.line("            self.w.string(e.message())")
+        self.line("        }")
+        self.line("    }")
+    } else if k == "arr" {
+        let f = self.enc(sh.a, pkg, decls)?
+        self.line("    self.w.u32(v.len().toInt() || 0)")
+        self.line("    for x in v {")
+        self.line("        self.${f}(x)")
+        self.line("    }")
+    } else if k == "named" {
+        self.encodeNamed(sh.pkg, sh.name, decls)?
+    } else {
+        fail oops("a borrow cannot cross the boundary: ${t}")
+    }
+}
+
+fn Emitter.encodeNamed(mut self, pkg: String, name: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let d = findDecl(decls, pkg, name) || fail oops("type ${name} is not in the schema")
+    let tyText = self.render(name, pkg, decls)?
+    match d.variants {
+        Some(variants) -> {
+            self.line("    match v {")
+            let mut idx = 0
+            for va in variants {
+                let payload = va.payload || Array.empty[Member]()
+                if payload.len() == 0 {
+                    self.line("        ${tyText}.${va.name} -> self.w.u32(${idx})")
+                } else {
+                    let mut binds = Array.empty[String]()
+                    let mut i = 0
+                    for m in &payload {
+                        binds.push("p${i}")
+                        i = i + 1
+                    }
+                    self.line("        ${tyText}.${va.name}(${array.join(&binds, ", ")}) -> {")
+                    self.line("            self.w.u32(${idx})")
+                    let mut j = 0
+                    for m in &payload {
+                        let f = self.enc(m.ty, pkg, decls)?
+                        self.line("            self.${f}(p${j})")
+                        j = j + 1
+                    }
+                    self.line("        }")
+                }
+                idx = idx + 1
+            }
+            self.line("    }")
+        }
+        None -> {
+            let fields = d.fields || Array.empty[Member]()
+            if fields.len() == 0 {
+                self.line("    _ = v")
+            } else {
+                let mut names = Array.empty[String]()
+                for m in &fields {
+                    names.push(m.name)
+                }
+                self.line("    let ${tyText} { ${array.join(&names, ", ")} } = v")
+                for m in &fields {
+                    let f = self.enc(m.ty, pkg, decls)?
+                    self.line("    self.${f}(${m.name})")
+                }
+            }
+        }
+    }
+}
+
+fn Emitter.decodeBody(mut self, t: String, pkg: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let w = self.alias(wirePkg)
+    let sh = shape(t, pkg, decls)?
+    let k = sh.kind
+    if k == "unit" {
+        self.line("    // nothing to read for Void")
+    } else if k == "prim" {
+        let name = sh.name
+        if name == "u8" {
+            self.line("    self.r.u8()")
+        } else if name == "Bool" {
+            self.line("    self.r.bool()")
+        } else if name == "usize" {
+            self.line("    self.r.usize()")
+        } else if name == "i32" {
+            self.line("    let v = self.r.i64()?")
+            self.line("    v.toI32() || fail ${w}.Fault.InvalidInput(\"i32 range\")")
+        } else if name == "String" {
+            self.line("    self.r.string()")
+        } else if name == "Bytes" {
+            self.line("    self.r.bytes()")
+        } else {
+            self.line("    self.r.i64()")
+        }
+    } else if k == "opt" {
+        let f = self.dec(sh.a, pkg, decls)?
+        self.line("    let tag = self.r.u8()?")
+        self.line("    match tag.toInt() {")
+        self.line("        0 -> None")
+        self.line("        1 -> Some(self.${f}()?)")
+        self.line("        _ -> fail ${w}.Fault.InvalidInput(\"option tag\")")
+        self.line("    }")
+    } else if k == "res" {
+        let fo = self.dec(sh.a, pkg, decls)?
+        let fe = self.dec(sh.b, pkg, decls)?
+        let tyText = self.render(t, pkg, decls)?
+        self.line("    let tag = self.r.u8()?")
+        self.line("    let value: ${tyText} = match tag.toInt() {")
+        self.line("        0 -> Ok(self.${fo}()?)")
+        self.line("        1 -> Err(self.${fe}()?)")
+        self.line("        _ -> fail ${w}.Fault.InvalidInput(\"result tag\")")
+        self.line("    }")
+        self.line("    Ok(value)")
+    } else if k == "bang" {
+        let fo = self.dec(sh.a, pkg, decls)?
+        let tyText = self.render(t, pkg, decls)?
+        self.line("    let tag = self.r.u8()?")
+        self.line("    let value: ${tyText} = match tag.toInt() {")
+        self.line("        0 -> Ok(self.${fo}()?)")
+        self.line("        1 -> Err(${w}.Failure { text: self.r.string()? })")
+        self.line("        _ -> fail ${w}.Fault.InvalidInput(\"result tag\")")
+        self.line("    }")
+        self.line("    Ok(value)")
+    } else if k == "arr" {
+        let f = self.dec(sh.a, pkg, decls)?
+        let elemText = self.render(sh.a, pkg, decls)?
+        self.line("    let n = self.r.len()?")
+        self.line("    let mut out = Array.empty[${elemText}]()")
+        self.line("    let mut i: usize = 0")
+        self.line("    for i < n {")
+        self.line("        self.r.enter()?")
+        self.line("        out.push(self.${f}()?)")
+        self.line("        self.r.leave()")
+        self.line("        i = i + 1")
+        self.line("    }")
+        self.line("    out")
+    } else if k == "named" {
+        self.decodeNamed(sh.pkg, sh.name, decls)?
+    } else {
+        fail oops("a borrow cannot cross the boundary: ${t}")
+    }
+}
+
+fn Emitter.decodeNamed(mut self, pkg: String, name: String, decls: &Array[Decl]) -> Result[Void, GenError] {
+    let w = self.alias(wirePkg)
+    let d = findDecl(decls, pkg, name) || fail oops("type ${name} is not in the schema")
+    let tyText = self.render(name, pkg, decls)?
+    match d.variants {
+        Some(variants) -> {
+            self.line("    let tag = self.r.u32()?")
+            self.line("    match tag {")
+            let mut idx = 0
+            for va in variants {
+                let payload = va.payload || Array.empty[Member]()
+                if payload.len() == 0 {
+                    self.line("        ${idx} -> ${tyText}.${va.name}")
+                } else {
+                    self.line("        ${idx} -> {")
+                    let mut j = 0
+                    let mut binds = Array.empty[String]()
+                    for m in payload {
+                        let f = self.dec(m.ty, pkg, decls)?
+                        self.line("            let p${j} = self.${f}()?")
+                        binds.push("p${j}")
+                        j = j + 1
+                    }
+                    self.line("            ${tyText}.${va.name}(${array.join(&binds, ", ")})")
+                    self.line("        }")
+                }
+                idx = idx + 1
+            }
+            self.line("        _ -> fail ${w}.Fault.InvalidInput(\"variant tag of ${name}\")")
+            self.line("    }")
+        }
+        None -> {
+            let fields = d.fields || Array.empty[Member]()
+            if fields.len() == 0 {
+                self.line("    ${tyText} {}")
+            } else {
+                let mut inits = Array.empty[String]()
+                for m in fields {
+                    let f = self.dec(m.ty, pkg, decls)?
+                    self.line("    let f_${m.name} = self.${f}()?")
+                    inits.push("${m.name}: f_${m.name}")
+                }
+                self.line("    ${tyText} { ${array.join(&inits, ", ")} }")
+            }
+        }
+    }
+}
+
+fn Emitter.text(self) -> String {
+    let body = array.join(&self.lines, "\n")
+    let mut head = Array.empty[String]()
+    for e in self.imports.entries() {
+        if body.contains("${e.value}.") {
+            head.push("import ${e.value} from ${e.key}")
+        }
+    }
+    let sorted = array.sortedBy(&head, (a: &String, b: &String) => a.compareTo(b))
+    let mut all = Array.empty[String]()
+    all.push("// Generated by sgxgen. Do not edit.")
+    for h in sorted {
+        all.push(h)
+    }
+    for l in self.lines {
+        all.push(l)
+    }
+    array.join(&all, "\n").concat("\n")
+}

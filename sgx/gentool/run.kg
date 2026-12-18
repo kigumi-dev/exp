@@ -1,0 +1,48 @@
+import fs from std/fs
+import json from std/json
+import os from std/os
+import {Path} from std/path
+
+pub fn run(args: os.Args, files: fs.Files) -> Array[String]! {
+    if args.len() < 8 {
+        fail oops("usage: sgxgen <schema.json> <sim|hw> <enclavePkg> <hostPkg> <bridgePkg> <enclaveDir> <bridgeDir> [enclaveEntryDir]")
+    }
+    let schemaPath = args.get(1) || ""
+    let mode = args.get(2) || ""
+    let encPkg = args.get(3) || ""
+    let hostPkg = args.get(4) || ""
+    let bridgePkg = args.get(5) || ""
+    let encDir = args.get(6) || ""
+    let bridgeDir = args.get(7) || ""
+    let textJson = files.read(Path.fromString(schemaPath)?)?
+    let Schema {
+        formatVersion: version
+        declarations: decls
+    } = json.decode[Schema](textJson)?
+    if version != schemaFormatVersion {
+        fail oops("schema.json is formatVersion ${version}, not ${schemaFormatVersion}")
+    }
+    checkEnclaveSources(files, encDir)?
+    let init = initDecl(&decls, encPkg)?
+    let ctx = contextDecl(&decls, hostPkg)?
+    let mut ecalls = calls(&decls, encPkg, "ecall", 1)?
+    let privates = calls(&decls, encPkg, "private", 1001)?
+    for p in privates {
+        ecalls.push(p)
+    }
+    let ocalls = calls(&decls, hostPkg, "ocall", 1)?
+    let dispatch = genDispatch(&decls, encPkg, &ecalls, &init)?
+    let outside = genOutside(&decls, encPkg, hostPkg, &ocalls)?
+    let bridge = genBridge(&decls, mode, encPkg, hostPkg, bridgePkg, &ecalls, &ocalls, &ctx)?
+    files.writeText(Path.fromString("${encDir}/dispatch.kg")?, dispatch)?
+    files.mkdir(Path.fromString("${encDir}/outside")?)?
+    files.writeText(Path.fromString("${encDir}/outside/outside.kg")?, outside)?
+    files.mkdir(Path.fromString(bridgeDir)?)?
+    files.writeText(Path.fromString("${bridgeDir}/bridge.kg")?, bridge)?
+    if mode == "hw" {
+        let entryDir = args.get(8) || fail oops("hw mode needs <enclaveEntryDir>")
+        files.mkdir(Path.fromString(entryDir)?)?
+        files.writeText(Path.fromString("${entryDir}/main.kg")?, genEntry(encPkg))?
+    }
+    Array.of[String]("sgxgen: ${ecalls.len()} ecalls, ${ocalls.len()} ocalls")
+}
