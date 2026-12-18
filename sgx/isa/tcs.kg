@@ -1,16 +1,4 @@
-/// Byte offsets inside the TCS page.
-pub const tcsState: usize = 0
-
-pub const tcsFlags: usize = 8
-pub const tcsOssa: usize = 16
-pub const tcsCssa: usize = 24
-pub const tcsNssa: usize = 28
-pub const tcsOentry: usize = 32
-pub const tcsAep: usize = 40
-pub const tcsOfsBasgx: usize = 48
-pub const tcsOgsBasgx: usize = 56
-pub const tcsFsLimit: usize = 64
-pub const tcsGsLimit: usize = 68
+pub import {tcsAep, tcsCssa, tcsFlags, tcsFsLimit, tcsGsLimit, tcsNssa, tcsOentry, tcsOfsBasgx, tcsOgsBasgx, tcsOssa, tcsState} from std/tee/sgx/abi
 
 /// Byte offsets inside the TCS local storage page that GS points at. The image tool fills the
 /// values the runtime cannot know (stack top, heap, enclave size); the entry stub owns the rest.
