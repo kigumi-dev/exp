@@ -9,7 +9,7 @@ all: gen run
 
 $(SCHEMA): enclave/shop.kg hostcalls/hostcalls.kg
 	mkdir -p build
-	kigumi schema --allow-errors . > $(SCHEMA)
+	kigumi schema --ir=false --allow-errors . > $(SCHEMA)
 
 gen: $(SCHEMA)
 	kigumi run $(SGX)/cmd/sgxgen/main.kg $(SCHEMA) sim shopsgx/enclave shopsgx/hostcalls shopsgx/bridge enclave bridge

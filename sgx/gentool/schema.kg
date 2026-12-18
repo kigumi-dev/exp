@@ -6,7 +6,7 @@ const wirePkg: String = "github.com/kigumi-dev/exp/sgx/wire"
 const hostRuntimePkg: String = "github.com/kigumi-dev/exp/sgx/host"
 const runtimePkg: String = "github.com/kigumi-dev/exp/sgx/enclave"
 
-/// The only `kigumi schema` output shape this tool reads.
+/// The legacy schema format read by sgxgen.
 const schemaFormatVersion: Int = 1
 
 pub type Attr = {
@@ -40,8 +40,7 @@ pub type Decl = {
     pub variants Array[Variant]?
 }
 
-/// What `kigumi schema` prints around the declarations. Only `declarations` is read; the
-/// toolchain block is there for whoever debugs a generated file.
+/// The legacy document selected by `kigumi schema --ir=false`.
 pub type Schema = {
     pub formatVersion Int
     pub declarations Array[Decl]

@@ -1,4 +1,4 @@
-/// Metadata items of the SGX boundary; read by `kigumi schema --attr sgx.*` and the sgxgen tool.
+/// Metadata items of the SGX boundary; read by `kigumi schema --ir=false --attr sgx.*` and the sgxgen tool.
 @schema
 pub type Metadata = {
     pub kind String

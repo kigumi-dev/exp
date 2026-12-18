@@ -1,0 +1,15 @@
+import test from std/test
+
+test "sgxgen reads the explicitly selected legacy schema" {
+    let schema = parseSchema("{\"formatVersion\":1,\"declarations\":[]}")?
+    test.expectEq(schema.declarations.len(), 0)?
+}
+
+test "sgxgen points incompatible schema input to the legacy command" {
+    for text in ["{\"envelope\":{\"format\":\"kigumi.schema\",\"major\":1,\"minor\":6},\"declarations\":[]}", "{\"formatVersion\":2,\"declarations\":[]}"] {
+        match parseSchema(text) {
+            Ok(_) -> fail test.failure("incompatible schema accepted")
+            Err(err) -> test.expectEq(err.text.contains("kigumi schema --ir=false <module>"), true)?
+        }
+    }
+}

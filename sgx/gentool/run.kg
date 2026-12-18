@@ -16,12 +16,9 @@ pub fn run(args: os.Args, files: fs.Files) -> Array[String]! {
     let bridgeDir = args.get(7) || ""
     let textJson = files.read(Path.fromString(schemaPath)?)?
     let Schema {
-        formatVersion: version
+        formatVersion: _
         declarations: decls
-    } = json.decode[Schema](textJson)?
-    if version != schemaFormatVersion {
-        fail oops("schema.json is formatVersion ${version}, not ${schemaFormatVersion}")
-    }
+    } = parseSchema(textJson)?
     checkEnclaveSources(files, encDir)?
     let init = initDecl(&decls, encPkg)?
     let ctx = contextDecl(&decls, hostPkg)?
@@ -45,4 +42,12 @@ pub fn run(args: os.Args, files: fs.Files) -> Array[String]! {
         files.writeText(Path.fromString("${entryDir}/main.kg")?, genEntry(encPkg))?
     }
     Array.of[String]("sgxgen: ${ecalls.len()} ecalls, ${ocalls.len()} ocalls")
+}
+
+fn parseSchema(text: String) -> Result[Schema, GenError] {
+    let schema = json.decode[Schema](text) || (err) => fail oops("${err.message()}; generate schema.json with `kigumi schema --ir=false <module>`")
+    if schema.formatVersion != schemaFormatVersion {
+        fail oops("schema.json is formatVersion ${schema.formatVersion}, not ${schemaFormatVersion}; generate it with `kigumi schema --ir=false <module>`")
+    }
+    schema
 }
