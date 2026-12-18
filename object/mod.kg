@@ -1,0 +1,4 @@
+Module {
+    name: "github.com/kigumi-dev/exp/object"
+    kigumi: "0.1"
+}

@@ -1,0 +1,37 @@
+import object from github.com/kigumi-dev/exp/object
+
+const maxImageSize: usize = 268435456
+
+/// Maps a PE file into the image layout a loader maps it to.
+pub pure fn mapFile(file: Bytes) -> Result[Bytes, object.Failure] {
+    let hdr = parseHeader(&file, false)?
+    let secs = readSections(&file, &hdr, false)?
+    if hdr.sizeOfImage > maxImageSize {
+        fail object.failure("SizeOfImage exceeds the ${maxImageSize}-byte allocation limit")
+    }
+    let mut raw = match Array.tryFill[u8](0, hdr.sizeOfImage) {
+        Ok(a) -> a
+        Err(_) -> fail object.failure("cannot allocate a ${hdr.sizeOfImage}-byte PE image")
+    }
+    let head = byteRange(&file, 0, hdr.sizeOfHeaders, "the PE headers")?
+    let mut i: usize = 0
+    for i < head.len() {
+        raw[i] = head[i]
+        i = i + 1
+    }
+    for s in &secs {
+        if s.size == 0 {
+            continue
+        }
+        let data = byteRange(&file, s.rawOffset, s.size, "section ${s.name}")?
+        let mut k: usize = 0
+        for k < data.len() {
+            raw[s.va + k] = data[k]
+            k = k + 1
+        }
+    }
+    match Bytes.tryFromArray(&raw) {
+        Ok(bytes) -> Ok(bytes)
+        Err(_) -> fail object.failure("cannot allocate the ${hdr.sizeOfImage}-byte PE image")
+    }
+}

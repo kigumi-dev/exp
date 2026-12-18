@@ -1,0 +1,109 @@
+fn mutable(image: Bytes) -> Array[u8] {
+    let mut out = Array.empty[u8]()
+    for b in image {
+        out.push(b)
+    }
+    out
+}
+
+fn put16(out: &mut Array[u8], at: usize, v: usize) {
+    out[at] = (v & 0xff).toU8() || 0
+    out[at + 1] = ((v >> 8) & 0xff).toU8() || 0
+}
+
+fn put32(out: &mut Array[u8], at: usize, v: usize) {
+    let mut i: usize = 0
+    for i < 4 {
+        out[at + i] = ((v >> (i * 8)) & 0xff).toU8() || 0
+        i = i + 1
+    }
+}
+
+fn sample() -> Bytes {
+    let mut f: Array[u8] = Array.fill(0.toU8() || 0, 0x204)
+    f[0] = 0x4d
+    f[1] = 0x5a
+    put32(&mut f, 0x3c, 0x40)
+    f[0x40] = 0x50
+    f[0x41] = 0x45
+    f[0x42] = 0
+    f[0x43] = 0
+    put16(&mut f, 0x44, 1)
+    put16(&mut f, 0x46, 1)
+    put16(&mut f, 0x54, 0xf0)
+    put16(&mut f, 0x58, 0x20b)
+    put32(&mut f, 0x40 + 24 + 56, 0x2000)
+    put32(&mut f, 0x40 + 24 + 60, 0x200)
+    let s: usize = 0x40 + 24 + 0xf0
+    f[s] = 0x2e
+    f[s + 1] = 0x74
+    f[s + 2] = 0x65
+    f[s + 3] = 0x78
+    f[s + 4] = 0x74
+    put32(&mut f, s + 8, 4)
+    put32(&mut f, s + 12, 0x1000)
+    put32(&mut f, s + 16, 4)
+    put32(&mut f, s + 20, 0x200)
+    put32(&mut f, s + 36, 0x60000020)
+    f[0x200] = 0xde
+    f[0x201] = 0xad
+    f[0x202] = 0xbe
+    f[0x203] = 0xef
+    Bytes.fromArray(&f)
+}
+
+/// Two read-only sections: text at 0x1000 and a relocation block in `.rdata` at 0x2000.
+/// The relocation directory points at the `.rdata` block and patches 0x1004 by 8 bytes.
+fn relocSample() -> Bytes {
+    let mut f: Array[u8] = Array.fill(0.toU8() || 0, 0x220)
+    f[0] = 0x4d
+    f[1] = 0x5a
+    put32(&mut f, 0x3c, 0x40)
+    f[0x40] = 0x50
+    f[0x41] = 0x45
+    f[0x42] = 0
+    f[0x43] = 0
+    put16(&mut f, 0x44, 0x8664)
+    put16(&mut f, 0x46, 2)
+    put16(&mut f, 0x54, 0xf0)
+    let opt: usize = 0x58
+    put16(&mut f, opt, 0x20b)
+    put32(&mut f, opt + 56, 0x3000)
+    put32(&mut f, opt + 60, 0x200)
+    put32(&mut f, opt + 108, 6)
+    put32(&mut f, opt + 112 + 5 * 8, 0x2000)
+    put32(&mut f, opt + 112 + 5 * 8 + 4, 12)
+    let table: usize = opt + 0xf0
+    f[table] = 0x2e
+    f[table + 1] = 0x74
+    f[table + 2] = 0x65
+    f[table + 3] = 0x78
+    f[table + 4] = 0x74
+    put32(&mut f, table + 8, 0x10)
+    put32(&mut f, table + 12, 0x1000)
+    put32(&mut f, table + 16, 0x10)
+    put32(&mut f, table + 20, 0x200)
+    put32(&mut f, table + 36, 0x60000020)
+    let s: usize = table + 40
+    f[s] = 0x2e
+    f[s + 1] = 0x72
+    f[s + 2] = 0x64
+    f[s + 3] = 0x61
+    f[s + 4] = 0x74
+    f[s + 5] = 0x61
+    put32(&mut f, s + 8, 0x10)
+    put32(&mut f, s + 12, 0x2000)
+    put32(&mut f, s + 16, 0x10)
+    put32(&mut f, s + 20, 0x210)
+    put32(&mut f, s + 36, 0x40000040)
+    let mut i: usize = 0
+    for i < 16 {
+        f[0x200 + i] = (0x10 + i).toU8() || 0
+        i = i + 1
+    }
+    put32(&mut f, 0x210, 0x1000)
+    put32(&mut f, 0x214, 12)
+    put16(&mut f, 0x218, 0xA004)
+    put16(&mut f, 0x21a, 0)
+    Bytes.fromArray(&f)
+}

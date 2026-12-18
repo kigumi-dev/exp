@@ -1,0 +1,88 @@
+import array from std/array
+import object from github.com/kigumi-dev/exp/object
+
+/// A base relocation; size is zero when this reader does not know its width.
+pub type Relocation = {
+    pub va usize
+    pub kind usize
+    pub size usize
+    pub section usize
+}
+
+pure fn allZero(image: &Bytes, start: usize, end: usize) -> Bool {
+    let mut i = start
+    for i < end {
+        if image[i] != 0 {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+/// Reads non-padding base relocations in RVA order, retaining unknown kinds.
+pub pure fn relocations(image: Bytes) -> Result[Array[Relocation], object.Failure] {
+    let hdr = parseHeader(&image, true)?
+    let sections = readSections(&image, &hdr, true)?
+    let mut targets = Array.empty[Relocation]()
+    if hdr.relocSize == 0 {
+        return Ok(targets)
+    }
+    if hdr.relocRva > image.len() || hdr.relocSize > image.len() - hdr.relocRva {
+        fail object.failure("the base relocation directory at ${hdr.relocRva}+${hdr.relocSize} runs past the image")
+    }
+    let end = hdr.relocRva + hdr.relocSize
+    let mut off = hdr.relocRva
+    for off < end {
+        if end - off < 8 {
+            if allZero(&image, off, end) {
+                break
+            }
+            fail object.failure("a base relocation block header is truncated")
+        }
+        let page = wordLe(&image, off, 4, "a base relocation page RVA")?
+        let block = wordLe(&image, off + 4, 4, "a base relocation block size")?
+        if page == 0 && block == 0 && allZero(&image, off, end) {
+            break
+        }
+        if block < 8 || block % 2 != 0 || block > end - off {
+            fail object.failure("base relocation block at ${off} has invalid size ${block}")
+        }
+        let blockEnd = off + block
+        let mut q = off + 8
+        for q <= blockEnd - 2 {
+            let entry = wordLe(&image, q, 2, "a base relocation entry")?
+            let kind = (entry >> 12) & 0xf
+            let delta = entry & 0xfff
+            if kind != 0 {
+                let sum = page.addWithOverflow(delta)
+                if sum.overflowed {
+                    fail object.failure("relocation entry at ${q} overflows its RVA")
+                }
+                let target = sum.value
+                let index = locateSection(&sections, target) || fail object.failure("relocation entry at ${q} targets ${target}, outside every section")
+                let s = &sections[index]
+                let slot: usize = if kind == relDir64 {
+                    8
+                } else if kind == relHighLow {
+                    4
+                } else {
+                    0
+                }
+                let extent = extentOf(s)
+                if slot > s.va + extent - target {
+                    fail object.failure("relocation slot at ${target} runs past section ${s.name}")
+                }
+                targets.tryPush(Relocation {
+                    va: target
+                    kind: kind
+                    size: slot
+                    section: index
+                }) || fail object.failure("cannot allocate a PE relocation entry")
+            }
+            q = q + 2
+        }
+        off = off + block
+    }
+    Ok(array.sortedBy(&targets, (a, b) => a.va.compareTo(&b.va)))
+}

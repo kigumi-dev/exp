@@ -1,0 +1,87 @@
+import object from github.com/kigumi-dev/exp/object
+
+/// One PE section. `size` is the number of bytes mapped from the file: `min(VirtualSize, SizeOfRawData)`.
+/// `virtualSize` is the full loaded extent, including a zero-filled tail; `rawSize` is the file-backed size.
+pub type Section = {
+    pub name String
+    pub va usize
+    pub size usize
+    pub virtualSize usize
+    pub rawSize usize
+    pub rawOffset usize
+    pub writable Bool
+}
+
+pure fn readSections(image: &Bytes, hdr: &Header, mapped: Bool) -> Result[Array[Section], object.Failure] {
+    let mut out = Array.empty[Section]()
+    let mut i: usize = 0
+    for i < hdr.sectionCount {
+        let at = hdr.sectionTable + i * sectionHeaderSize
+        let mut end = at
+        for end < at + 8 && image[end] != 0 {
+            end = end + 1
+        }
+        let rawName = image.slice(at, end) || fail object.failure("section ${i} name cannot be sliced")
+        let name = String.fromBytes(rawName) || fail object.failure("section ${i} name is not UTF-8")
+        let virtualSize = wordLe(image, at + 8, 4, "section ${name} VirtualSize")?
+        let va = wordLe(image, at + 12, 4, "section ${name} VirtualAddress")?
+        let rawSize = wordLe(image, at + 16, 4, "section ${name} SizeOfRawData")?
+        let rawOffset = wordLe(image, at + 20, 4, "section ${name} PointerToRawData")?
+        let chars = wordLe(image, at + 36, 4, "section ${name} characteristics")?
+        let writable = (chars & sectionWritable) != 0
+        let size = if virtualSize < rawSize {
+            virtualSize
+        } else {
+            rawSize
+        }
+        let memory = if virtualSize > 0 {
+            virtualSize
+        } else {
+            rawSize
+        }
+        if va > hdr.sizeOfImage || memory > hdr.sizeOfImage - va {
+            fail object.failure("section ${name} at ${va}+${memory} runs past SizeOfImage ${hdr.sizeOfImage}")
+        }
+        if !mapped && rawSize > 0 && (rawOffset > image.len() || rawSize > image.len() - rawOffset) {
+            fail object.failure("section ${name} raw bytes at ${rawOffset}+${rawSize} run past the ${image.len()}-byte file")
+        }
+        out.push(Section {
+            name: name
+            va: va
+            size: size
+            virtualSize: virtualSize
+            rawSize: rawSize
+            rawOffset: rawOffset
+            writable: writable
+        })
+        i = i + 1
+    }
+    Ok(out)
+}
+
+pure fn extentOf(s: &Section) -> usize {
+    if s.virtualSize > 0 {
+        s.virtualSize
+    } else {
+        s.rawSize
+    }
+}
+
+pure fn locateSection(sections: &Array[Section], target: usize) -> usize? {
+    let mut i: usize = 0
+    for i < sections.len() {
+        let s = &sections[i]
+        let extent = extentOf(s)
+        if extent > 0 && target >= s.va && target - s.va < extent {
+            return Some(i)
+        }
+        i = i + 1
+    }
+    None
+}
+
+/// Reads the sections of a loaded PE image.
+pub pure fn sections(image: Bytes) -> Result[Array[Section], object.Failure] {
+    let hdr = parseHeader(&image, true)?
+    readSections(&image, &hdr, true)
+}

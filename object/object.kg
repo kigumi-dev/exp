@@ -1,0 +1,45 @@
+import binary from std/encoding/binary
+
+/// Failure shared by the object-format readers.
+pub type Failure = {
+    pub text String
+}
+
+pub fn Failure.message(self) -> String {
+    self.text
+}
+
+pub pure fn failure(text: String) -> Failure {
+    Failure { text: text }
+}
+
+/// File format recognized by the leading bytes.
+pub type Format =
+    | Elf
+    | Pe
+    | MachO
+    | Wasm
+
+/// Format named by the leading bytes, or none when the magic is not recognized.
+/// PE means a complete MZ/PE image; a bare COFF object has no magic.
+pub pure fn detect(data: Bytes) -> Format? {
+    if data.len() >= 4 && data[0] == 0x7f && data[1] == 0x45 && data[2] == 0x4c && data[3] == 0x46 {
+        return Some(Format.Elf)
+    }
+    if data.len() >= 64 && data[0] == 0x4d && data[1] == 0x5a {
+        let pe = (binary.u32Le(data, 0x3c) || 0).toUsize()
+        if pe <= data.len() && data.len() - pe >= 4 && data[pe] == 0x50 && data[pe + 1] == 0x45 && data[pe + 2] == 0 && data[pe + 3] == 0 {
+            return Some(Format.Pe)
+        }
+    }
+    if data.len() >= 4 {
+        let magic = binary.u32Be(data, 0) || 0
+        if magic == 0xfeedface || magic == 0xfeedfacf || magic == 0xcefaedfe || magic == 0xcffaedfe || magic == 0xcafebabe || magic == 0xbebafeca || magic == 0xcafebabf || magic == 0xbfbafeca {
+            return Some(Format.MachO)
+        }
+    }
+    if data.len() >= 8 && data[0] == 0 && data[1] == 0x61 && data[2] == 0x73 && data[3] == 0x6d && data[4] == 1 && data[5] == 0 && data[6] == 0 && data[7] == 0 {
+        return Some(Format.Wasm)
+    }
+    None
+}

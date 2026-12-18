@@ -1,0 +1,168 @@
+import object from github.com/kigumi-dev/exp/object
+
+type Header = {
+    pe usize
+    opt usize
+    optSize usize
+    is64 Bool
+    sectionTable usize
+    sectionCount usize
+    sizeOfImage usize
+    sizeOfHeaders usize
+    relocRva usize
+    relocSize usize
+}
+
+const dosHeaderSize: usize = 64
+const peHeaderSize: usize = 24
+const sectionHeaderSize: usize = 40
+const optPe32: usize = 0x10b
+const optPe32Plus: usize = 0x20b
+const sectionWritable: usize = 0x80000000
+const dirRelocation: usize = 5
+const relHighLow: usize = 3
+const relDir64: usize = 10
+
+pure fn wordLe(image: &Bytes, at: usize, n: usize, what: String) -> Result[usize, object.Failure] {
+    if at > image.len() || n > image.len() - at {
+        fail object.failure("${what} at ${at}+${n} runs past the ${image.len()}-byte image")
+    }
+    let mut v: usize = 0
+    let mut i: usize = 0
+    for i < n {
+        v = v | (image[at + i].toUsize() << (i * 8))
+        i = i + 1
+    }
+    Ok(v)
+}
+
+pure fn byteRange(image: &Bytes, at: usize, n: usize, what: String) -> Result[Bytes, object.Failure] {
+    if at > image.len() || n > image.len() - at {
+        fail object.failure("${what} at ${at}+${n} runs past the ${image.len()}-byte image")
+    }
+    Ok(image.slice(at, at + n) || fail object.failure("${what} cannot be sliced"))
+}
+
+pure fn parseHeader(image: &Bytes, mapped: Bool) -> Result[Header, object.Failure] {
+    if image.len() < dosHeaderSize {
+        fail object.failure("a PE image needs a 64-byte DOS header")
+    }
+    if image[0] != 0x4d || image[1] != 0x5a {
+        fail object.failure("not a PE file")
+    }
+    let pe = wordLe(image, 0x3c, 4, "the PE header offset")?
+    if pe > image.len() || image.len() - pe < peHeaderSize {
+        fail object.failure("the PE header at ${pe} runs past the ${image.len()}-byte image")
+    }
+    if image[pe] != 0x50 || image[pe + 1] != 0x45 || image[pe + 2] != 0 || image[pe + 3] != 0 {
+        fail object.failure("the DOS header does not point to a PE signature")
+    }
+    let sectionCount = wordLe(image, pe + 6, 2, "the section count")?
+    let optSize = wordLe(image, pe + 20, 2, "the optional header size")?
+    let opt = pe + peHeaderSize
+    if optSize < 2 || optSize > image.len() - opt {
+        fail object.failure("the optional header at ${opt}+${optSize} runs past the image")
+    }
+    let magic = wordLe(image, opt, 2, "the optional header magic")?
+    let is64 = if magic == optPe32Plus {
+        true
+    } else if magic == optPe32 {
+        false
+    } else {
+        fail object.failure("unknown PE optional header magic 0x${magic}")
+    }
+    let minOpt: usize = if is64 {
+        112
+    } else {
+        96
+    }
+    if optSize < minOpt {
+        fail object.failure("the PE optional header is ${optSize} bytes, expected at least ${minOpt}")
+    }
+    let sizeOfImage = wordLe(image, opt + 56, 4, "SizeOfImage")?
+    let sizeOfHeaders = wordLe(image, opt + 60, 4, "SizeOfHeaders")?
+    if sizeOfHeaders < dosHeaderSize || sizeOfHeaders > image.len() {
+        fail object.failure("SizeOfHeaders ${sizeOfHeaders} is outside the ${image.len()}-byte image")
+    }
+    if sizeOfImage < sizeOfHeaders {
+        fail object.failure("SizeOfImage ${sizeOfImage} is smaller than SizeOfHeaders ${sizeOfHeaders}")
+    }
+    if mapped && sizeOfImage > image.len() {
+        fail object.failure("SizeOfImage ${sizeOfImage} runs past the ${image.len()}-byte loaded image")
+    }
+    let sectionTable = opt + optSize
+    if sectionTable > sizeOfHeaders || sectionCount > (sizeOfHeaders - sectionTable) / sectionHeaderSize {
+        fail object.failure("${sectionCount} section headers do not fit under SizeOfHeaders ${sizeOfHeaders}")
+    }
+    let numRva = wordLe(image, opt + if is64 {
+        108
+    } else {
+        92
+    }, 4, "NumberOfRvaAndSizes")?
+    let dataDir = opt + if is64 {
+        112
+    } else {
+        96
+    }
+    let capacity = (optSize - (dataDir - opt)) / 8
+    if numRva > capacity {
+        fail object.failure("the optional header declares ${numRva} data directories but holds ${capacity}")
+    }
+    let mut relocRva: usize = 0
+    let mut relocSize: usize = 0
+    if numRva > dirRelocation {
+        let at = dataDir + dirRelocation * 8
+        let rva = wordLe(image, at, 4, "the base relocation directory RVA")?
+        let size = wordLe(image, at + 4, 4, "the base relocation directory size")?
+        if rva == 0 {
+            if size != 0 {
+                fail object.failure("the base relocation directory has size ${size} at RVA 0")
+            }
+        } else if size != 0 {
+            if rva > sizeOfImage || size > sizeOfImage - rva {
+                fail object.failure("the base relocation directory at ${rva}+${size} runs past SizeOfImage ${sizeOfImage}")
+            }
+            relocRva = rva
+            relocSize = size
+        }
+    }
+    Ok(Header {
+        pe: pe
+        opt: opt
+        optSize: optSize
+        is64: is64
+        sectionTable: sectionTable
+        sectionCount: sectionCount
+        sizeOfImage: sizeOfImage
+        sizeOfHeaders: sizeOfHeaders
+        relocRva: relocRva
+        relocSize: relocSize
+    })
+}
+
+/// Offsets and extents of a validated loaded PE image.
+pub type ImageHeader = {
+    pub sizeOfImage usize
+    pub sizeOfHeaders usize
+    pub imageBaseOffset usize
+    pub imageBaseSize usize
+}
+
+/// Reads the header of a loaded PE32 or PE32+ image.
+pub pure fn header(image: Bytes) -> Result[ImageHeader, object.Failure] {
+    let hdr = parseHeader(&image, true)?
+    Ok(ImageHeader {
+        sizeOfImage: hdr.sizeOfImage
+        sizeOfHeaders: hdr.sizeOfHeaders
+        imageBaseOffset: hdr.opt + if hdr.is64 {
+            24
+        } else {
+            28
+        }
+        imageBaseSize: if hdr.is64 {
+            8
+        } else {
+            4
+        }
+    })
+}

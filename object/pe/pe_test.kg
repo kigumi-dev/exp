@@ -1,0 +1,52 @@
+import test from std/test
+
+test "the loaded PE header reports the ImageBase extent" {
+    let mapped = mapFile(sample()) || fail test.failure("no image")
+    let hdr = header(mapped) || fail test.failure("no header")
+    test.expectEq(hdr.sizeOfHeaders, 0x200)?
+    test.expectEq(hdr.sizeOfImage, 0x2000)?
+    test.expectEq(hdr.imageBaseOffset, 0x70)?
+    test.expectEq(hdr.imageBaseSize, 8)?
+    test.expectEq(header(sample()) is Err(_), true)?
+}
+
+test "relocations retain writable sections without choosing measurement policy" {
+    let mut raw = mutable(relocSample())
+    put32(&mut raw, 0x58 + 0xf0 + 36, 0xc0000040)
+    let image = mapFile(Bytes.fromArray(&raw)) || fail test.failure("no image")
+    let entries = relocations(image) || fail test.failure("no relocations")
+    test.expectEq(entries.len(), 1)?
+    test.expectEq(entries[0].va, 0x1004)?
+    test.expectEq(entries[0].kind, 10)?
+    test.expectEq(entries[0].size, 8)?
+    test.expectEq(entries[0].section, 0)?
+}
+
+test "relocations retain unsupported kinds and report unknown widths" {
+    let mut raw = mutable(relocSample())
+    put16(&mut raw, 0x218, 0x4004)
+    let image = mapFile(Bytes.fromArray(&raw)) || fail test.failure("no image")
+    let entries = relocations(image) || fail test.failure("no relocations")
+    test.expectEq(entries.len(), 1)?
+    test.expectEq(entries[0].kind, 4)?
+    test.expectEq(entries[0].size, 0)?
+}
+
+test "relocation decoding rejects a malformed block" {
+    let mut raw = mutable(relocSample())
+    put32(&mut raw, 0x214, 11)
+    let image = mapFile(Bytes.fromArray(&raw)) || fail test.failure("no image")
+    test.expectEq(relocations(image) is Err(_), true)?
+}
+
+test "a PE file maps to its sections" {
+    let mapped = mapFile(sample())?
+    test.expectEq(mapped.len(), 0x2000)?
+    let secs = sections(mapped)?
+    test.expectEq(secs.len(), 1)?
+    test.expectEq(secs[0].name, ".text")?
+    test.expectEq(secs[0].size, 4)?
+    test.expectEq(secs[0].virtualSize, 4)?
+    test.expectEq(secs[0].rawSize, 4)?
+    test.expectEq(secs[0].writable, false)?
+}

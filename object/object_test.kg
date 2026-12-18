@@ -1,0 +1,34 @@
+import test from std/test
+
+fn peImage() -> Bytes {
+    let mut raw = Array.fill[u8](0, 0x48)
+    raw[0] = 0x4d
+    raw[1] = 0x5a
+    raw[0x3c] = 0x40
+    raw[0x40] = 0x50
+    raw[0x41] = 0x45
+    Bytes.fromArray(&raw)
+}
+
+test "detect identifies the supported format magics" {
+    test.expectEq(detect(b"\x7fELF") is Some(_), true)?
+    test.expectEq((detect(b"\x7fELF") || Format.Wasm) == Format.Elf, true)?
+    test.expectEq((detect(peImage()) || Format.Wasm) == Format.Pe, true)?
+    let macho = Bytes.fromArray(&Array.of[u8](0xcf, 0xfa, 0xed, 0xfe))
+    test.expectEq((detect(macho) || Format.Wasm) == Format.MachO, true)?
+    let wasm = b"\x00asm\x01\x00\x00\x00"
+    test.expectEq((detect(wasm) || Format.Elf) == Format.Wasm, true)?
+    test.expectEq(detect(b"MZ") is None, true)?
+    test.expectEq(detect(b"\x7fELX") is None, true)?
+}
+
+test "a PE signature without the DOS offset header is not detected" {
+    let mut raw = Array.fill[u8](0, 64)
+    raw[0] = 0x4d
+    raw[1] = 0x5a
+    raw[0x3c] = 0xff
+    raw[0x3d] = 0xff
+    raw[0x3e] = 0xff
+    raw[0x3f] = 0xff
+    test.expectEq(detect(Bytes.fromArray(&raw)) is None, true)?
+}

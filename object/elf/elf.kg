@@ -1,0 +1,355 @@
+import object from github.com/kigumi-dev/exp/object
+
+/// An ELF section header.
+pub type Section = {
+    pub name String
+    pub kind u32
+    pub flags u64
+    pub addr u64
+    pub offset u64
+    pub size u64
+    pub link u32
+    pub info u32
+    pub align u64
+    pub entrySize u64
+}
+
+/// An ELF program header.
+pub type Segment = {
+    pub kind u32
+    pub flags u32
+    pub offset u64
+    pub va u64
+    pub fileSize u64
+    pub memSize u64
+    pub align u64
+}
+
+/// One entry of the first `SHT_SYMTAB` section.
+pub type Symbol = {
+    pub name String
+    pub info u8
+    pub section u16
+    pub value u64
+    pub size u64
+}
+
+/// The tables of a little-endian ELF64 image.
+pub type File = {
+    pub kind u16
+    pub machine u16
+    pub entry u64
+    pub phoff u64
+    pub shoff u64
+    pub segments Array[Segment]
+    pub sections Array[Section]
+    pub symbols Array[Symbol]
+}
+
+pub const headerSize: u64 = 64
+pub const programHeaderSize: u64 = 56
+pub const sectionHeaderSize: u64 = 64
+pub const symbolSize: u64 = 24
+
+pub const sectionSymbolTable: u32 = 2
+pub const sectionRelocationWithAddend: u32 = 4
+pub const sectionNoBits: u32 = 8
+
+pub const sectionAlloc: u64 = 2
+
+pub const segmentLoad: u32 = 1
+pub const segmentExec: u32 = 1
+pub const segmentWrite: u32 = 2
+pub const segmentRead: u32 = 4
+
+pub const symbolFunction: u8 = 2
+
+pub const machineX86_64: u16 = 62
+pub const machineAArch64: u16 = 183
+
+/// Largest count of table entries accepted before allocation.
+const maxEntries: u64 = 1048576
+
+type RawSection = {
+    nameAt u32
+    kind u32
+    flags u64
+    addr u64
+    offset u64
+    size u64
+    link u32
+    info u32
+    align u64
+    entrySize u64
+}
+
+pure fn span(image: &Bytes, at: u64, size: u64, what: String) -> Result[Void, object.Failure] {
+    let end = at.addWithOverflow(size)
+    if end.overflowed || end.value > image.len().toU64() {
+        fail object.failure("${what} at ${at}+${size} runs past the ${image.len()}-byte image")
+    }
+    Ok(())
+}
+
+pure fn wordLe(image: &Bytes, at: u64, n: usize, what: String) -> Result[u64, object.Failure] {
+    span(image, at, n.toU64(), what)?
+    let base = at.toUsize()
+    let mut v: u64 = 0
+    let mut i: usize = 0
+    for i < n {
+        v = v | (image[base + i].toU64() << (i * 8))
+        i = i + 1
+    }
+    Ok(v)
+}
+
+pure fn rawSection(image: &Bytes, at: u64) -> Result[RawSection, object.Failure] {
+    Ok(RawSection {
+        nameAt: (wordLe(image, at, 4, "a section name offset")?).toU32() || 0
+        kind: (wordLe(image, at + 4, 4, "a section type")?).toU32() || 0
+        flags: wordLe(image, at + 8, 8, "section flags")?
+        addr: wordLe(image, at + 16, 8, "a section address")?
+        offset: wordLe(image, at + 24, 8, "a section offset")?
+        size: wordLe(image, at + 32, 8, "a section size")?
+        link: (wordLe(image, at + 40, 4, "a section link")?).toU32() || 0
+        info: (wordLe(image, at + 44, 4, "section info")?).toU32() || 0
+        align: wordLe(image, at + 48, 8, "a section alignment")?
+        entrySize: wordLe(image, at + 56, 8, "a section entry size")?
+    })
+}
+
+pure fn publicSection(raw: &RawSection, name: String) -> Section {
+    Section {
+        name: name
+        kind: raw.kind
+        flags: raw.flags
+        addr: raw.addr
+        offset: raw.offset
+        size: raw.size
+        link: raw.link
+        info: raw.info
+        align: raw.align
+        entrySize: raw.entrySize
+    }
+}
+
+pure fn stringAt(image: &Bytes, table: &Section, at: u64, what: String) -> Result[String, object.Failure] {
+    if at >= table.size {
+        fail object.failure("${what} offset ${at} is outside its ${table.size}-byte string table")
+    }
+    let start = (table.offset + at).toUsize()
+    let end = (table.offset + table.size).toUsize()
+    let mut i = start
+    for i < end && image[i] != 0 {
+        i = i + 1
+    }
+    if i == end {
+        fail object.failure("${what} runs past its string table")
+    }
+    let raw = image.slice(start, i) || fail object.failure("${what} cannot be sliced")
+    String.fromBytes(raw) || fail object.failure("${what} is not UTF-8")
+}
+
+/// `size` bytes at `offset` in `image`, refused when the range runs past its end.
+pub pure fn bytesAt(image: &Bytes, offset: u64, size: u64, what: String) -> Result[Bytes, object.Failure] {
+    span(image, offset, size, what)?
+    let start = offset.toUsize()
+    let end = (offset + size).toUsize()
+    Ok(image.slice(start, end) || fail object.failure("${what} cannot be sliced"))
+}
+
+/// Reads a little-endian ELF64 image: its headers, every table, and the first symbol table.
+pub pure fn parse(image: &Bytes) -> Result[File, object.Failure] {
+    if image.len() < 64 {
+        fail object.failure("an ELF header needs 64 bytes, found ${image.len()}")
+    }
+    if image[0] != 0x7f || image[1] != 0x45 || image[2] != 0x4c || image[3] != 0x46 {
+        fail object.failure("not an ELF file")
+    }
+    if image[4] != 2 || image[5] != 1 || image[6] != 1 {
+        fail object.failure("expected a little-endian ELF64 version 1 image")
+    }
+    let kind = (wordLe(image, 16, 2, "the ELF type")?).toU16() || 0
+    let machine = (wordLe(image, 18, 2, "the ELF machine")?).toU16() || 0
+    let version = wordLe(image, 20, 4, "the ELF version")?
+    if version != 1 {
+        fail object.failure("unsupported ELF version ${version}")
+    }
+    let ehsize = (wordLe(image, 52, 2, "the ELF header size")?).toU16() || 0
+    if ehsize.toU64() != headerSize {
+        fail object.failure("unexpected ELF header size ${ehsize}")
+    }
+    let entry = wordLe(image, 24, 8, "the ELF entry point")?
+    let phoff = wordLe(image, 32, 8, "the program header offset")?
+    let shoff = wordLe(image, 40, 8, "the section header offset")?
+    let phentsize = wordLe(image, 54, 2, "the program header entry size")?
+    let mut phnum = wordLe(image, 56, 2, "the program header count")?
+    let shstrndxRaw = wordLe(image, 62, 2, "the section name table index")?
+    let mut shstrndx = shstrndxRaw
+    let shentsize = wordLe(image, 58, 2, "the section header entry size")?
+    let mut shnum = wordLe(image, 60, 2, "the section header count")?
+
+    if shoff == 0 {
+        if shnum != 0 || shstrndx != 0 || phnum == 0xffff {
+            fail object.failure("the ELF has no section header table but names one")
+        }
+    } else {
+        if shentsize != sectionHeaderSize {
+            fail object.failure("unexpected ELF section header entry size ${shentsize}")
+        }
+        if shnum == 0 || shstrndx == 0xffff || phnum == 0xffff {
+            let first = rawSection(image, shoff)?
+            if shnum == 0 {
+                shnum = first.size
+            }
+            if shstrndx == 0xffff {
+                shstrndx = first.link.toU64()
+            }
+            if phnum == 0xffff {
+                phnum = first.info.toU64()
+            }
+        }
+    }
+    if phnum > maxEntries || shnum > maxEntries {
+        fail object.failure("the ELF tables carry more than ${maxEntries} entries")
+    }
+    if phnum > 0 {
+        if phentsize != programHeaderSize {
+            fail object.failure("unexpected ELF program header entry size ${phentsize}")
+        }
+        let total = phnum.mulWithOverflow(programHeaderSize)
+        if total.overflowed {
+            fail object.failure("the program header table size overflows")
+        }
+        span(image, phoff, total.value, "the program header table")?
+    }
+    if shnum > 0 {
+        let total = shnum.mulWithOverflow(sectionHeaderSize)
+        if total.overflowed {
+            fail object.failure("the section header table size overflows")
+        }
+        span(image, shoff, total.value, "the section header table")?
+    }
+
+    let mut rawSections = Array.empty[RawSection]()
+    let mut i: u64 = 0
+    for i < shnum {
+        let raw = rawSection(image, shoff + i * sectionHeaderSize)?
+        if raw.kind != sectionNoBits && raw.size > 0 {
+            span(image, raw.offset, raw.size, "section ${i}")?
+        }
+        rawSections.push(raw)
+        i = i + 1
+    }
+
+    let mut sections = Array.empty[Section]()
+    if shnum == 0 {
+        if shstrndx != 0 {
+            fail object.failure("the ELF section name table index ${shstrndx} has no section")
+        }
+    } else if shstrndx == 0 {
+        let mut k: usize = 0
+        let count = rawSections.len()
+        for k < count {
+            sections.push(publicSection(&rawSections[k], ""))
+            k = k + 1
+        }
+    } else {
+        if shstrndx >= shnum {
+            fail object.failure("the ELF section name table index ${shstrndx} is out of range")
+        }
+        let namesRaw = &rawSections[shstrndx.toUsize()]
+        if namesRaw.kind == sectionNoBits {
+            fail object.failure("the ELF section name table has no file bytes")
+        }
+        let names = publicSection(namesRaw, "")
+        span(image, names.offset, names.size, "the section name table")?
+        let mut k: usize = 0
+        let count = rawSections.len()
+        for k < count {
+            let name = stringAt(image, &names, rawSections[k].nameAt.toU64(), "a section name")?
+            sections.push(publicSection(&rawSections[k], name))
+            k = k + 1
+        }
+    }
+
+    let mut segments = Array.empty[Segment]()
+    i = 0
+    for i < phnum {
+        let at = phoff + i * programHeaderSize
+        let seg = Segment {
+            kind: (wordLe(image, at, 4, "a program header type")?).toU32() || 0
+            flags: (wordLe(image, at + 4, 4, "program header flags")?).toU32() || 0
+            offset: wordLe(image, at + 8, 8, "a program header offset")?
+            va: wordLe(image, at + 16, 8, "a program header address")?
+            fileSize: wordLe(image, at + 32, 8, "a program header file size")?
+            memSize: wordLe(image, at + 40, 8, "a program header memory size")?
+            align: wordLe(image, at + 48, 8, "a program header alignment")?
+        }
+        if seg.fileSize > 0 {
+            span(image, seg.offset, seg.fileSize, "segment ${i}")?
+        }
+        if seg.kind == segmentLoad {
+            if seg.memSize < seg.fileSize {
+                fail object.failure("segment ${i} has memory size ${seg.memSize} below file size ${seg.fileSize}")
+            }
+            if seg.va.addWithOverflow(seg.memSize).overflowed {
+                fail object.failure("segment ${i} address range overflows")
+            }
+        }
+        segments.push(seg)
+        i = i + 1
+    }
+
+    let mut symbols = Array.empty[Symbol]()
+    let mut symIndex: usize? = None
+    i = 0
+    for i < shnum {
+        if rawSections[i.toUsize()].kind == sectionSymbolTable {
+            symIndex = Some(i.toUsize())
+            break
+        }
+        i = i + 1
+    }
+    if let Some(index) = symIndex {
+        let symtab = &sections[index]
+        if symtab.entrySize != symbolSize || symtab.size % symbolSize != 0 || symtab.size / symbolSize > maxEntries {
+            fail object.failure("symbol table ${symtab.name} has an unexpected layout")
+        }
+        span(image, symtab.offset, symtab.size, "symbol table ${symtab.name}")?
+        let link = symtab.link.toUsize()
+        if link >= sections.len() {
+            fail object.failure("symbol table ${symtab.name} names string table ${symtab.link}")
+        }
+        let strings = &sections[link]
+        if strings.kind == sectionNoBits {
+            fail object.failure("symbol string table ${strings.name} has no file bytes")
+        }
+        span(image, strings.offset, strings.size, "symbol string table ${strings.name}")?
+        let count = symtab.size / symbolSize
+        let mut j: u64 = 0
+        for j < count {
+            let at = symtab.offset + j * symbolSize
+            let name = stringAt(image, strings, wordLe(image, at, 4, "a symbol name offset")?, "a symbol name")?
+            symbols.push(Symbol {
+                name: name
+                info: image[(at + 4).toUsize()]
+                section: (wordLe(image, at + 6, 2, "a symbol section")?).toU16() || 0
+                value: wordLe(image, at + 8, 8, "a symbol value")?
+                size: wordLe(image, at + 16, 8, "a symbol size")?
+            })
+            j = j + 1
+        }
+    }
+
+    Ok(File {
+        kind: kind
+        machine: machine
+        entry: entry
+        phoff: phoff
+        shoff: shoff
+        segments: segments
+        sections: sections
+        symbols: symbols
+    })
+}
