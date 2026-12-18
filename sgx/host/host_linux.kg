@@ -102,7 +102,7 @@ fn put(dst: Int, data: Bytes) {
 
 fn putLe(dst: Int, v: Int) {
     unsafe {
-        ffi.writeI64(ffi.toMut(ffi.cast[i64](ptr(dst))), v)
+        ffi.writeI64(ffi.toMut(ffi.cast[*const i64](ptr(dst))), v)
     }
 }
 
