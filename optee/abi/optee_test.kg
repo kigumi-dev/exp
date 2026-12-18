@@ -1,0 +1,39 @@
+import test from std/test
+
+test "GlobalPlatform result codes preserve the unsigned ABI" {
+    test.expectEq[u32](teeSuccess, 0)?
+    test.expectEq[u32](teeErrorGeneric, 0xffff0000)?
+    test.expectEq[u32](teeErrorBadParameters, 0xffff0006)?
+    test.expectEq[u32](teeErrorShortBuffer, 0xffff0010)?
+    test.expectEq[u32](teeErrorItemNotFound, 0xffff0008)?
+}
+
+test "GlobalPlatform parameter tags" {
+    test.expectEq[i32](paramNone, 0)?
+    test.expectEq[i32](paramValueInput, 1)?
+    test.expectEq[i32](paramValueOutput, 2)?
+    test.expectEq[i32](paramValueInout, 3)?
+    test.expectEq[i32](paramMemrefInput, 5)?
+    test.expectEq[i32](paramMemrefOutput, 6)?
+    test.expectEq[i32](paramMemrefInout, 7)?
+}
+
+test "OP-TEE attestation PTA UUID fields" {
+    let uuid = ptaAttestationUuid()
+    test.expectEq(uuid.len(), 7)?
+    test.expectEq(uuid[0], 0x39800861)?
+    test.expectEq(uuid[1], 0x182a)?
+    test.expectEq(uuid[2], 0x4720)?
+    test.expectEq(uuid[3], 0x9b67)?
+    test.expectEq(uuid[4], 0x2bcd)?
+    test.expectEq(uuid[5], 0x622b)?
+    test.expectEq(uuid[6], 0xc0b5)?
+}
+
+test "OP-TEE command identifiers" {
+    test.expectEq(ptaGetPubkey, 0)?
+    test.expectEq(ptaGetTaHeaderDigest, 1)?
+    test.expectEq(ptaHashTaMemory, 2)?
+    test.expectEq(ptaHashTeeMemory, 3)?
+    test.expectEq(commandAdd, 0)?
+}

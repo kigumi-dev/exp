@@ -1,0 +1,55 @@
+/// Successful GlobalPlatform operation.
+pub const teeSuccess: u32 = 0
+
+/// Unspecified GlobalPlatform failure.
+pub const teeErrorGeneric: u32 = 0xffff0000
+
+/// Invalid GlobalPlatform parameters.
+pub const teeErrorBadParameters: u32 = 0xffff0006
+
+/// Insufficient output buffer capacity.
+pub const teeErrorShortBuffer: u32 = 0xffff0010
+
+/// Requested item does not exist.
+pub const teeErrorItemNotFound: u32 = 0xffff0008
+
+/// Unused TEE_Param slot.
+pub const paramNone: i32 = 0
+
+/// Input value parameter.
+pub const paramValueInput: i32 = 1
+
+/// Output value parameter.
+pub const paramValueOutput: i32 = 2
+
+/// Input and output value parameter.
+pub const paramValueInout: i32 = 3
+
+/// Input memory reference.
+pub const paramMemrefInput: i32 = 5
+
+/// Output memory reference.
+pub const paramMemrefOutput: i32 = 6
+
+/// Input and output memory reference.
+pub const paramMemrefInout: i32 = 7
+
+/// Attestation PTA UUID fields, with the final eight bytes grouped into four pairs.
+pub fn ptaAttestationUuid() -> Array[Int] {
+    Array.of(0x39800861, 0x182a, 0x4720, 0x9b67, 0x2bcd, 0x622b, 0xc0b5)
+}
+
+/// Retrieves the attestation public key.
+pub const ptaGetPubkey: Int = 0
+
+/// Retrieves the signed TA header digest.
+pub const ptaGetTaHeaderDigest: Int = 1
+
+/// Retrieves a signed hash of the calling TA's memory.
+pub const ptaHashTaMemory: Int = 2
+
+/// Retrieves a signed hash of the TEE's memory.
+pub const ptaHashTeeMemory: Int = 3
+
+/// Addition command implemented by the hello example.
+pub const commandAdd: Int = 0

@@ -1,0 +1,9 @@
+examples/hello/build/
+examples/hello/ta/*.o
+examples/hello/ta/*.d
+examples/hello/ta/*.cmd
+examples/hello/ta/*.elf
+examples/hello/ta/*.ta
+examples/hello/ta/*.dmp
+examples/hello/ta/*.lds
+examples/hello/ta/dyn_list

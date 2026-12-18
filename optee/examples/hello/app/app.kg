@@ -1,0 +1,6 @@
+export(C) {
+    /// Adds the two integers passed by the hello host client.
+    pub fn kg_add(a: i64, b: i64) -> i64 {
+        a + b
+    }
+}
