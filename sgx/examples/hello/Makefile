@@ -1,5 +1,4 @@
-# Code generation still runs here: the module does not compile until sgxgen has written the
-# boundary packages, so it cannot be a step inside build.kg. Everything after that is build.kg.
+# Boundary packages must exist before build.kg loads the module.
 
 SGX    := ../..
 SCHEMA := build/schema.json
@@ -24,7 +23,7 @@ run: gen
 	kigumi run cmd/app/main.kg
 
 aot: gen
-	kigumi build --out-dir build .
+	kigumi build -o build/app cmd/app/main.kg
 	./build/app
 
 $(KEY):
