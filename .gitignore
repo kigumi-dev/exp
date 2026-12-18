@@ -12,3 +12,6 @@ a.out
 a.out.kgabi.json
 __pycache__/
 *.pyc
+
+/workspace.lock.kg
+/workspace.lock.kg.writing
