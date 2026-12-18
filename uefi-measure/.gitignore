@@ -1,3 +1,0 @@
-# build.sh が作るもの。esp/ は QEMU に渡す FAT image の中身。
-build/
-esp/
