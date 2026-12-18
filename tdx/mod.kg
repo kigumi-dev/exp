@@ -1,0 +1,4 @@
+Module {
+    name: "github.com/kigumi-dev/exp/tdx"
+    kigumi: "0.1"
+}

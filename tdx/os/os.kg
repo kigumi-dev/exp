@@ -1,0 +1,70 @@
+import ffi from std/ffi
+
+/// TDX guest error.
+pub type OsError = {
+    pub text String
+}
+
+extern(C) {
+    fn kg_tdx_probe() -> i32
+    fn kg_tdx_report(reportdata: *const u8, tdreport: *mut u8) -> i32
+    fn kg_tdx_extend_rtmr(index: u32, data: *const u8) -> i32
+    fn kg_tdx_quote(reportdata: *const u8, out: *mut u8, cap: usize) -> i32
+    fn kg_tdx_quote_len() -> u32
+}
+
+pub fn probe() -> Bool {
+    unsafe {
+        kg_tdx_probe() != 0
+    }
+}
+
+pub fn report(reportdata: Bytes) -> Result[Bytes, OsError] {
+    if reportdata.len() != 64 {
+        fail OsError { text: "TDX REPORTDATA must be 64 bytes" }
+    }
+    let mut out = match ByteBuffer.tryNew(1024) {
+        Ok(v) -> v
+        Err(_) -> fail OsError { text: "out of memory for a TDREPORT" }
+    }
+    let code = unsafe {
+        kg_tdx_report(ffi.bytesPtr(&reportdata), ffi.byteBufferPtr(&mut out))
+    }
+    if code != 0 {
+        fail OsError { text: "TDG.MR.REPORT failed" }
+    }
+    Ok(out.freeze())
+}
+
+pub fn extendRtmr(index: u32, digest: Bytes) -> Result[Void, OsError] {
+    if digest.len() != 48 {
+        fail OsError { text: "TDX RTMR extend expects 48 bytes" }
+    }
+    let code = unsafe {
+        kg_tdx_extend_rtmr(index, ffi.bytesPtr(&digest))
+    }
+    if code != 0 {
+        fail OsError { text: "TDG.MR.RTMR.EXTEND failed" }
+    }
+    Ok(())
+}
+
+pub fn quote(reportdata: Bytes) -> Result[Bytes, OsError] {
+    if reportdata.len() != 64 {
+        fail OsError { text: "TDX REPORTDATA must be 64 bytes" }
+    }
+    let mut out = match ByteBuffer.tryNew(128 * 1024) {
+        Ok(v) -> v
+        Err(_) -> fail OsError { text: "out of memory for a TDX quote" }
+    }
+    let code = unsafe {
+        kg_tdx_quote(ffi.bytesPtr(&reportdata), ffi.byteBufferPtr(&mut out), 128 * 1024)
+    }
+    if code != 0 {
+        fail OsError { text: "TDVMCALL GetQuote failed" }
+    }
+    let len = unsafe {
+        kg_tdx_quote_len()
+    }.toUsize()
+    Ok((out.freeze()).slice(0, len) || Bytes.zeros(0))
+}
