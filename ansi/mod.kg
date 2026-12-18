@@ -2,8 +2,3 @@ Module {
     name: "github.com/kigumi-dev/exp/ansi"
     kigumi: "0.1"
 }
-
-Require {
-    name: "github.com/kigumi-dev/exp/unicode"
-    version: "7b7a5fc7b7329386d72749a65400404743000ba2"
-}

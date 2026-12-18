@@ -2,8 +2,3 @@ Replace {
     name: "github.com/kigumi-dev/exp/ansi"
     path: "../ansi"
 }
-
-Replace {
-    name: "github.com/kigumi-dev/exp/unicode"
-    path: "../unicode"
-}

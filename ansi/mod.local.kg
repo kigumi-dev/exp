@@ -1,4 +1,0 @@
-Replace {
-    name: "github.com/kigumi-dev/exp/unicode"
-    path: "../unicode"
-}

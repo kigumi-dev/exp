@@ -1,5 +1,4 @@
 import text from std/text
-import uni from github.com/kigumi-dev/exp/unicode
 
 // Terminal strings carry escape sequences that occupy no cells. Measuring and
 // clipping has to skip them, and clipping has to keep them: dropping the reset
@@ -7,7 +6,7 @@ import uni from github.com/kigumi-dev/exp/unicode
 /// Display width of text, ignoring escape sequences and measuring one
 /// grapheme cluster at a time.
 pub pure fn textWidth(s: &String) -> Int {
-    uni.stringWidth(&visible(s))
+    text.stringWidth(visible(s))
 }
 
 /// The text with every escape sequence removed.
@@ -112,7 +111,7 @@ pub pure fn truncate(s: &String, max: Int) -> String {
     let mut seq = text.StringBuilder.new()
     let mut used = 0
     let mut state = Scan.Plain
-    let mut br = uni.breaker()
+    let mut br = text.breaker()
     let mut stop = false
     for c in s.chars() {
         let before = state
@@ -123,13 +122,14 @@ pub pure fn truncate(s: &String, max: Int) -> String {
                 br = b.next
                 if b.boundary && !pendText.isEmpty() {
                     let done = pendText.freeze() || ""
-                    if used + uni.clusterWidth(&done) > max {
+                    let width = text.clusterWidth(done)
+                    if used + width > max {
                         stop = true
                         out.push(pendEsc.freeze() || "")
                         pendEsc = text.StringBuilder.new()
                     } else {
                         out.push(pend.freeze() || "")
-                        used = used + uni.clusterWidth(&done)
+                        used = used + width
                         pend = text.StringBuilder.new()
                         pendEsc = text.StringBuilder.new()
                     }
@@ -156,7 +156,7 @@ pub pure fn truncate(s: &String, max: Int) -> String {
     }
     if !stop {
         let done = pendText.freeze() || ""
-        if used + uni.clusterWidth(&done) <= max {
+        if used + text.clusterWidth(done) <= max {
             out.push(pend.freeze() || "")
         } else {
             out.push(pendEsc.freeze() || "")
