@@ -11,5 +11,5 @@ Toolchain {
 
 Require {
     name: "github.com/kigumi-dev/exp/ansi"
-    version: "sha1-aqrN6Jx13Fvpf7SDRDD+jp05V4Q="
+    version: "sha1-BdVqmYkHiZn9Yiyj0NH+pHUAsyc="
 }

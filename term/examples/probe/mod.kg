@@ -14,7 +14,7 @@ Toolchain {
 
 Require {
     name: "github.com/kigumi-dev/exp/term"
-    version: "sha1-e3pfx7cyk4bXJ0mmVABAR0MAC6I="
+    version: "sha1-BdVqmYkHiZn9Yiyj0NH+pHUAsyc="
 }
 
 Source { c: "native" }

@@ -11,7 +11,7 @@ Toolchain {
 
 Require {
     name: "github.com/kigumi-dev/exp/sgx"
-    version: "sha1-q55VKxJrAuPS4cc7KxV+z4s3o4k="
+    version: "sha1-BdVqmYkHiZn9Yiyj0NH+pHUAsyc="
 }
 
 Require {
