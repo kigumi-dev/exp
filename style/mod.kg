@@ -1,9 +1,15 @@
 Module {
     name: "github.com/kigumi-dev/exp/style"
-    kigumi: "0.1"
 }
+
+Toolchain {
+    kigumi: Kigumi {
+        version: ">=0.1"
+    }
+}
+
 
 Require {
     name: "github.com/kigumi-dev/exp/ansi"
-    version: "6aaacde89c75dc5be97fb4834430fe8e9d395784"
+    version: "sha1-aqrN6Jx13Fvpf7SDRDD+jp05V4Q="
 }

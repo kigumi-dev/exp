@@ -1,11 +1,17 @@
 Module {
     name: "github.com/kigumi-dev/exp/sgx"
-    kigumi: "0.1"
 }
+
+Toolchain {
+    kigumi: Kigumi {
+        version: ">=0.1"
+    }
+}
+
 
 Require {
     name: "github.com/kigumi-dev/exp/crypto"
-    version: "7b7a5fc7b7329386d72749a65400404743000ba2"
+    version: "sha1-e3pfx7cyk4bXJ0mmVABAR0MAC6I="
 }
 
 Source { c: "trts/libc" }

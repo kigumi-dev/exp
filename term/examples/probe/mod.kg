@@ -1,12 +1,20 @@
 Module {
     name: "github.com/kigumi-dev/exp/term/examples/probe"
-    kigumi: "0.1"
-    zig: "0.17.0"
 }
+
+Toolchain {
+    kigumi: Kigumi {
+        version: ">=0.1"
+    }
+    zig: Zig {
+        version: "0.17.0"
+    }
+}
+
 
 Require {
     name: "github.com/kigumi-dev/exp/term"
-    version: "7b7a5fc7b7329386d72749a65400404743000ba2"
+    version: "sha1-e3pfx7cyk4bXJ0mmVABAR0MAC6I="
 }
 
 Source { c: "native" }

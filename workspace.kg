@@ -1,4 +1,9 @@
 Workspace { format: "1" }
+Toolchain {
+    kigumi: Kigumi {
+        version: ">=0.1"
+    }
+}
 Member { path: "ansi" }
 Member { path: "style" }
 Member { path: "term" }

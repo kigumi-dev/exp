@@ -1,14 +1,20 @@
 Module {
     name: "shopsgx"
-    kigumi: "0.1"
 }
+
+Toolchain {
+    kigumi: Kigumi {
+        version: ">=0.1"
+    }
+}
+
 
 Require {
     name: "github.com/kigumi-dev/exp/sgx"
-    version: "ab9e552b126b02e3d2e1c73b2b157ecf8b37a389"
+    version: "sha1-q55VKxJrAuPS4cc7KxV+z4s3o4k="
 }
 
 Require {
     name: "github.com/kigumi-dev/exp/crypto"
-    version: "7b7a5fc7b7329386d72749a65400404743000ba2"
+    version: "sha1-e3pfx7cyk4bXJ0mmVABAR0MAC6I="
 }

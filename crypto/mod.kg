@@ -1,6 +1,12 @@
 Module {
     name: "github.com/kigumi-dev/exp/crypto"
-    kigumi: "0.1"
 }
+
+Toolchain {
+    kigumi: Kigumi {
+        version: ">=0.1"
+    }
+}
+
 
 Source { c: "sha256/native" }
