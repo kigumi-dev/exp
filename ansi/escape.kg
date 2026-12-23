@@ -74,6 +74,16 @@ pub pure fn reset() -> String {
     "${csi}0m"
 }
 
+/// Pushes the terminal's window title onto its title stack.
+pub pure fn pushTitle() -> String {
+    "${csi}22;0t"
+}
+
+/// Restores the title saved by `pushTitle`.
+pub pure fn popTitle() -> String {
+    "${csi}23;0t"
+}
+
 /// Sets the window title through OSC 2. Control characters in the title are
 /// dropped so it cannot end the sequence early.
 pub pure fn setTitle(title: String) -> String {
