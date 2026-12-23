@@ -454,3 +454,29 @@ test "flush always consumes the whole input" {
         test.expectEq(flush(&input).used, input.len())?
     }
 }
+
+test "function keys f11 and f12" {
+    test.expectEq(nameOf("\u{1b}[23~")?, "f11")?
+    test.expectEq(nameOf("\u{1b}[24~")?, "f12")?
+}
+
+test "modified back-tab keeps its modifiers" {
+    test.expectEq(nameOf("\u{1b}[1;2Z")?, "shift+tab")?
+    test.expectEq(nameOf("\u{1b}[1;5Z")?, "ctrl+shift+tab")?
+}
+
+test "kitty csi u reports its codepoint and modifiers" {
+    test.expectEq(nameOf("\u{1b}[97;5u")?, "ctrl+a")?
+    test.expectEq(nameOf("\u{1b}[13u")?, "enter")?
+    test.expectEq(nameOf("\u{1b}[65;2u")?, "shift+A")?
+}
+
+test "keypad ss3 reports its character" {
+    test.expectEq(nameOf("\u{1b}Op")?, "0")?
+    test.expectEq(nameOf("\u{1b}OM")?, "enter")?
+}
+
+test "an unknown ss3 or empty lowercase csi keeps the byte after it" {
+    test.expectEq(namesOf("\u{1b}Oa"), "alt+O,a")?
+    test.expectEq(namesOf("\u{1b}[a"), "alt+[,a")?
+}

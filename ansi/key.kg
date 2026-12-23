@@ -53,7 +53,12 @@ pub pure fn withCtrl(code: Code) -> Key {
 }
 
 /// The name of a key, in the spelling used to match shortcuts:
-/// `"ctrl+c"`, `"alt+left"`, `"enter"`, `"a"`.
+/// `"ctrl+c"`, `"alt+left"`, `"shift+tab"`, `"enter"`, `"a"`.
+///
+/// Shift on a printable rune is folded into the rune itself (`"A"`, not
+/// `"shift+a"`), and the C0 bytes that terminals share with named keys keep the
+/// named spelling: `0x09` is `"tab"`, `0x0d` is `"enter"`, not `"ctrl+i"` or
+/// `"ctrl+m"`.
 pub pure fn Key.name(self) -> String {
     let mut out = ""
     if self.ctrl {

@@ -148,10 +148,21 @@ fn escapeSequence(buf: &Bytes, at: usize, nested: Bool, final: Bool) -> Step {
             if ss3Code(f) is Some(code) {
                 return one(3, Event.KeyPress(plain(code)))
             }
-            return skip(3)
+            return altKey(buf, at, final)
         }
     }
     if next == 0x5b {
+        if at + 2 < buf.len() {
+            let f = buf.get(at + 2) || 0
+            if f >= 0x61 && f <= 0x7a {
+                return one(2, Event.KeyPress(Key {
+                    code: Code.Rune('[')
+                    ctrl: false
+                    alt: true
+                    shift: false
+                }))
+            }
+        }
         return decodeCsi(buf, at, final, 2)
     }
     if next == 0x5d {
@@ -256,6 +267,23 @@ pure fn ss3Code(f: u8) -> Code? {
         0x46 -> Some(Code.End)
         0x48 -> Some(Code.Home)
         0x50..=0x53 -> Some(Code.Func((f - 0x4f).toInt()))
+        0x4d -> Some(Code.Enter)
+        0x70 -> Some(Code.Rune('0'))
+        0x71 -> Some(Code.Rune('1'))
+        0x72 -> Some(Code.Rune('2'))
+        0x73 -> Some(Code.Rune('3'))
+        0x74 -> Some(Code.Rune('4'))
+        0x75 -> Some(Code.Rune('5'))
+        0x76 -> Some(Code.Rune('6'))
+        0x77 -> Some(Code.Rune('7'))
+        0x78 -> Some(Code.Rune('8'))
+        0x79 -> Some(Code.Rune('9'))
+        0x6e -> Some(Code.Rune('.'))
+        0x6d -> Some(Code.Rune(','))
+        0x6a -> Some(Code.Rune('*'))
+        0x6b -> Some(Code.Rune('+'))
+        0x6c -> Some(Code.Rune('`'))
+        0x6f -> Some(Code.Rune('/'))
         _ -> None
     }
 }
@@ -350,6 +378,17 @@ type Mods = {
 /// final byte alone says nothing, since P, Q, R and S are other things in CSI.
 fn csiKey(f: u8, params: String) -> Key? {
     let parts = params.split(";")
+    if f == 0x75 {
+        if parts.len() > 3 {
+            return None
+        }
+        if paramAt(&parts, 0) is Some(cp) && modifiersOf(&parts) is Some(mods) {
+            if kittyCode(cp) is Some(code) {
+                return Some(keyOf(code, mods))
+            }
+        }
+        return None
+    }
     if parts.len() > 2 {
         return None
     }
@@ -363,13 +402,16 @@ fn csiKey(f: u8, params: String) -> Key? {
             }
             return None
         }
-        if f == 0x5a && params == "" {
-            return Some(Key {
-                code: Code.Tab
-                ctrl: false
-                alt: false
-                shift: true
-            })
+        if f == 0x5a {
+            if parts.len() == 1 || (parts.len() == 2 && (lead is None || lead is Some(1))) {
+                return Some(Key {
+                    code: Code.Tab
+                    ctrl: mods.ctrl
+                    alt: mods.alt
+                    shift: true
+                })
+            }
+            return None
         }
         if lead is Some(n) && n != 1 {
             return None
@@ -382,6 +424,21 @@ fn csiKey(f: u8, params: String) -> Key? {
         }
     }
     None
+}
+
+pure fn kittyCode(n: Int) -> Code? {
+    match n {
+        9 -> Some(Code.Tab)
+        13 -> Some(Code.Enter)
+        27 -> Some(Code.Escape)
+        32 -> Some(Code.Space)
+        127 -> Some(Code.Backspace)
+        _ -> if Char.fromInt(n) is Some(c) {
+            Some(Code.Rune(c))
+        } else {
+            None
+        }
+    }
 }
 
 pure fn csiCode(f: u8) -> Code? {
@@ -434,6 +491,8 @@ pure fn tildeCode(n: Int) -> Code? {
         6 -> Some(Code.PageDown)
         11..=15 -> Some(Code.Func(n - 10))
         17..=21 -> Some(Code.Func(n - 11))
+        23 -> Some(Code.Func(11))
+        24 -> Some(Code.Func(12))
         _ -> None
     }
 }
