@@ -4,9 +4,27 @@ import text from std/text
 // clipping has to skip them, and clipping has to keep them: dropping the reset
 // at the end of a styled run would leak the colour into the rest of the line.
 /// Display width of text, ignoring escape sequences and measuring one
-/// grapheme cluster at a time.
+/// grapheme cluster at a time. Printable ASCII without escapes is measured by
+/// its byte count.
 pub pure fn textWidth(s: &String) -> Int {
+    if asciiWidth(s) is Some(w) {
+        return w
+    }
     text.stringWidth(visible(s))
+}
+
+/// The width of a printable ASCII string with no escapes, when it is one.
+pure fn asciiWidth(s: &String) -> Int? {
+    let n = s.len()
+    let mut i: usize = 0
+    for i < n {
+        let b = s[i]
+        if b < 0x20 || b > 0x7e {
+            return None
+        }
+        i = i + 1
+    }
+    Some(n.toInt() || 0)
 }
 
 /// The text with every escape sequence removed.
@@ -102,6 +120,12 @@ pub pure fn truncate(s: &String, max: Int) -> String {
     if max <= 0 {
         return ""
     }
+    if asciiWidth(s) is Some(w) {
+        if w <= max {
+            return s.clone()
+        }
+        return s.sliceBytes(0, max.toUsize() || 0) || ""
+    }
     let mut out = text.StringBuilder.new()
     // Three views of the cluster being built; only the visible scalars decide
     // its width.
@@ -167,6 +191,15 @@ pub pure fn truncate(s: &String, max: Int) -> String {
 
 /// Clips to width and pads with spaces on the right.
 pub pure fn padRight(s: &String, to: Int) -> String {
+    if to <= 0 {
+        return ""
+    }
+    if asciiWidth(s) is Some(w) {
+        if w >= to {
+            return s.sliceBytes(0, to.toUsize() || 0) || ""
+        }
+        return s.concat(" ".repeat((to - w).toUsize() || 0))
+    }
     let cut = truncate(s, to)
     let gap = to - textWidth(&cut)
     if gap <= 0 {
