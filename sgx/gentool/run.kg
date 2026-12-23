@@ -15,10 +15,7 @@ pub fn run(args: os.Args, files: fs.Files) -> Array[String]! {
     let encDir = args.get(6) || ""
     let bridgeDir = args.get(7) || ""
     let textJson = files.read(Path.fromString(schemaPath)?)?
-    let Schema {
-        formatVersion: _
-        declarations: decls
-    } = parseSchema(textJson)?
+    let decls = parseSchema(textJson)?
     checkEnclaveSources(files, encDir)?
     let init = initDecl(&decls, encPkg)?
     let ctx = contextDecl(&decls, hostPkg)?
@@ -44,10 +41,53 @@ pub fn run(args: os.Args, files: fs.Files) -> Array[String]! {
     Array.of[String]("sgxgen: ${ecalls.len()} ecalls, ${ocalls.len()} ocalls")
 }
 
-fn parseSchema(text: String) -> Result[Schema, GenError] {
-    let schema = json.decode[Schema](text) || (err) => fail oops("${err.message()}; generate schema.json with `kigumi schema --ir=false <module>`")
-    if schema.formatVersion != schemaFormatVersion {
-        fail oops("schema.json is formatVersion ${schema.formatVersion}, not ${schemaFormatVersion}; generate it with `kigumi schema --ir=false <module>`")
+fn parseSchema(text: String) -> Result[Array[Decl], GenError] {
+    let schema = json.decode[Schema](text) || (err) => fail oops("${err.message()}; generate schema.json with `kigumi schema <module>`")
+    if schema.envelope.format != "kigumi.schema" || schema.envelope.major != schemaIRMajor {
+        fail oops("schema.json is ${schema.envelope.format} major ${schema.envelope.major}, not kigumi.schema major ${schemaIRMajor}; generate it with `kigumi schema <module>`")
     }
-    schema
+    let mut out = Array.empty[Decl]()
+    for d in &schema.declarations {
+        out.push(toDecl(d))
+    }
+    out
+}
+
+fn toDecl(d: &IRDecl) -> Decl {
+    Decl {
+        package: d.package
+        kind: d.kind
+        name: d.name
+        signature: d.display
+        attributes: d.metadata.with((v) => resolvedAttrs(v))
+        params: d.params.with((v) => members(v))
+        fields: d.fields.with((v) => members(v))
+        variants: d.variants.with((v) => variants(v))
+    }
+}
+
+fn resolvedAttrs(items: &Array[IRMetadata]) -> Array[Attr] {
+    let mut out = Array.empty[Attr]()
+    for a in items {
+        if !(a.unresolved is Some(true)) {
+            out.push(Attr { name: a.name, canonicalName: a.canonicalName || "" })
+        }
+    }
+    out
+}
+
+fn members(items: &Array[IRMember]) -> Array[Member] {
+    let mut out = Array.empty[Member]()
+    for m in items {
+        out.push(Member { name: m.name, ty: m.ty.display })
+    }
+    out
+}
+
+fn variants(items: &Array[IRVariant]) -> Array[Variant] {
+    let mut out = Array.empty[Variant]()
+    for v in items {
+        out.push(Variant { name: v.name, payload: v.payload.with((p) => members(p)) })
+    }
+    out
 }

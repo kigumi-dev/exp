@@ -6,14 +6,13 @@ const wirePkg: String = "github.com/kigumi-dev/exp/sgx/wire"
 const hostRuntimePkg: String = "github.com/kigumi-dev/exp/sgx/host"
 const runtimePkg: String = "github.com/kigumi-dev/exp/sgx/enclave"
 
-/// The legacy schema format read by sgxgen.
-const schemaFormatVersion: Int = 1
+/// The Schema IR major version read by sgxgen.
+const schemaIRMajor: Int = 1
 
 pub type Attr = {
     pub name String
     /// Resolved metadata function name, independent of its import alias.
     pub canonicalName String
-    pub args Array[String]?
 }
 
 pub type Member = {
@@ -40,10 +39,50 @@ pub type Decl = {
     pub variants Array[Variant]?
 }
 
-/// The legacy document selected by `kigumi schema --ir=false`.
+pub type IRType = {
+    pub display String
+}
+
+pub type IRMember = {
+    pub name String
+
+    pub ty IRType {
+        json.name("type")
+    }
+}
+
+pub type IRMetadata = {
+    pub name String
+    pub schemaId String
+    pub canonicalName String?
+    pub unresolved Bool?
+}
+
+pub type IRVariant = {
+    pub name String
+    pub payload Array[IRMember]?
+}
+
+pub type IRDecl = {
+    pub package String
+    pub kind String
+    pub name String
+    pub display String
+    pub metadata Array[IRMetadata]?
+    pub params Array[IRMember]?
+    pub fields Array[IRMember]?
+    pub variants Array[IRVariant]?
+}
+
+pub type IREnvelope = {
+    pub format String
+    pub major Int
+}
+
+/// The document printed by `kigumi schema`.
 pub type Schema = {
-    pub formatVersion Int
-    pub declarations Array[Decl]
+    pub envelope IREnvelope
+    pub declarations Array[IRDecl]
 }
 
 /// One level of a type expression; `a` and `b` are the source text of the sub-types.

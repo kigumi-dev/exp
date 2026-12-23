@@ -115,7 +115,6 @@ pure fn Attr.clone(self) -> Attr {
     Attr {
         name: self.name
         canonicalName: self.canonicalName
-        args: self.args.with((v) => v.clone())
     }
 }
 
