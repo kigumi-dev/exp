@@ -25,12 +25,18 @@ static volatile sig_atomic_t kg_armed;
 static int kg_have_saved;
 static int kg_hooked;
 
+static const char kg_ui_restore[] = "\x1b[?2004l\x1b[?25h\x1b[?1049l";
+
 static const int kg_fatal[] = {
     SIGHUP, SIGINT, SIGQUIT, SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV, SIGTERM,
 };
 
 static void kg_restore(void) {
-    if (kg_armed) tcsetattr(STDIN_FILENO, TCSANOW, &kg_saved);
+    if (kg_armed) {
+        ssize_t ignored = write(STDOUT_FILENO, kg_ui_restore, sizeof kg_ui_restore - 1);
+        (void)ignored;
+        tcsetattr(STDIN_FILENO, TCSANOW, &kg_saved);
+    }
 }
 
 void rt_sys_fault_cleanup(void) {
