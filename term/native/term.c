@@ -1,6 +1,7 @@
 // The saved termios lives in static storage so an atexit hook and signal
 // handlers can restore it without entering the refcounted Kigumi runtime.
-// One raw-mode session per process; not thread-safe.
+// It is captured on the first enter and kept across cooked/raw re-entry until
+// kg_term_close. One raw-mode session at a time; not thread-safe.
 #include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -21,6 +22,7 @@ enum {
 
 static struct termios kg_saved;
 static volatile sig_atomic_t kg_armed;
+static int kg_have_saved;
 static int kg_hooked;
 
 static const int kg_fatal[] = {
@@ -62,7 +64,10 @@ int kg_term_enter(void) {
     if (!isatty(STDIN_FILENO)) return KG_TERM_STDIN_NOT_TTY;
     if (!isatty(STDOUT_FILENO)) return KG_TERM_STDOUT_NOT_TTY;
     if (kg_armed) return KG_TERM_BUSY;
-    if (tcgetattr(STDIN_FILENO, &kg_saved) != 0) return KG_TERM_GETATTR;
+    if (!kg_have_saved) {
+        if (tcgetattr(STDIN_FILENO, &kg_saved) != 0) return KG_TERM_GETATTR;
+        kg_have_saved = 1;
+    }
 
     struct termios raw = kg_saved;
     cfmakeraw(&raw);
@@ -88,6 +93,12 @@ int kg_term_leave(void) {
     if (!kg_armed) return 0;
     int rc = tcsetattr(STDIN_FILENO, TCSANOW, &kg_saved);
     kg_armed = 0;
+    return rc;
+}
+
+int kg_term_close(void) {
+    int rc = kg_term_leave();
+    kg_have_saved = 0;
     return rc;
 }
 

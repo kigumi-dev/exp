@@ -30,6 +30,7 @@ extern(C) {
     fn isatty(fd: i32) -> i32
     fn kg_term_enter() -> i32
     fn kg_term_leave() -> i32
+    fn kg_term_close() -> i32
     fn kg_term_winsize(fd: i32, ws: *mut WinSize) -> i32
 }
 
@@ -122,11 +123,11 @@ pub fn raw() -> Void! {
     }
 }
 
-/// Restores the saved terminal settings.
+/// Restores the original terminal settings and forgets the saved copy.
 pub fn Terminal.drop(move self) {
     if self.active {
         _ = unsafe {
-            kg_term_leave()
+            kg_term_close()
         }
     }
 }
