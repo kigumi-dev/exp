@@ -1,0 +1,345 @@
+import text from std/text
+
+/// Where a line may break.
+pub type BreakMode =
+    | Word
+    | Grapheme
+
+/// Soft-wrap options. Indents count toward width; a prefix wider than
+/// width - 1 is clamped.
+pub type WrapOpts = {
+    pub mut width Int
+    pub mut mode BreakMode
+    pub mut breakLongWords Bool
+    pub mut trim Bool
+    pub mut indent Int
+    pub mut hangIndent Int
+    pub mut widthOpts WidthOpts
+}
+
+/// Word mode, long words split, spaces trimmed at breaks, no indents, narrow ambiguous.
+pub pure fn wrapOpts(width: Int) -> WrapOpts {
+    WrapOpts {
+        width: width
+        mode: BreakMode.Word
+        breakLongWords: true
+        trim: true
+        indent: 0
+        hangIndent: 0
+        widthOpts: widthOpts()
+    }
+}
+
+type ItemKind =
+    | Cell
+    | Sgr
+    | Other
+    | Newline
+
+type Item = {
+    kind ItemKind
+    text String
+    width Int
+    space Bool
+    cjk Bool
+    noStart Bool
+    noEnd Bool
+}
+
+type Line = {
+    start usize
+    end usize
+    softStart Bool
+    softEnd Bool
+    pad Int
+}
+
+const noStartChars: String = "、。，．,.・：；？！）」』】〕〉》ー々ゝゞヽヾ"
+const noEndChars: String = "（「『【〔〈《"
+
+pure fn firstScalar(s: &String) -> Int {
+    if s.chars().first() is Some(c) {
+        return c.toInt()
+    }
+    0
+}
+
+pure fn isCjk(p: Int) -> Bool {
+    (p >= 0x2e80 && p <= 0x33ff) || (p >= 0x3400 && p <= 0x4dbf) || (p >= 0x4e00 && p <= 0x9fff) || (p >= 0xac00 && p <= 0xd7a3) || (p >= 0xf900 && p <= 0xfaff) || (p >= 0xfe30 && p <= 0xfe4f) || (p >= 0xff01 && p <= 0xff60) || (p >= 0xffe0 && p <= 0xffe6) || (p >= 0x20000 && p <= 0x3fffd)
+}
+
+pure fn cellItem(t: String, o: &WidthOpts) -> Item {
+    let p = firstScalar(&t)
+    Item {
+        kind: ItemKind.Cell
+        width: clusterWidthWith(&t, o)
+        space: t == " "
+        cjk: isCjk(p)
+        noStart: noStartChars.contains(t)
+        noEnd: noEndChars.contains(t)
+        text: t
+    }
+}
+
+pure fn escItem(t: String) -> Item {
+    let sgr = t.len() >= 3 && t[0] == 0x1b && t[1] == 0x5b && t.endsWith("m") && (t[2] == 0x6d || t[2] == 0x3b || (t[2] >= 0x30 && t[2] <= 0x39))
+    Item {
+        kind: if sgr {
+            ItemKind.Sgr
+        } else {
+            ItemKind.Other
+        }
+        text: t
+        width: 0
+        space: false
+        cjk: false
+        noStart: false
+        noEnd: false
+    }
+}
+
+pure fn flushCell(items: Array[Item], pending: text.StringBuilder, o: &WidthOpts) -> Array[Item] {
+    let mut out = items
+    if !pending.isEmpty() {
+        out.push(cellItem(pending.freeze() || "", o))
+    }
+    out
+}
+
+pure fn parseItems(s: &String, o: &WidthOpts) -> Array[Item] {
+    let mut items = Array.empty[Item]()
+    let mut pending = text.StringBuilder.new()
+    let mut seq = text.StringBuilder.new()
+    let mut state = Scan.Plain
+    let mut br = text.breaker()
+    for c in s.chars() {
+        let before = state
+        state = step(state, c)
+        if before is Plain && state is Plain {
+            if c.toInt() == 0x0a {
+                items = flushCell(items, pending, o)
+                pending = text.StringBuilder.new()
+                items.push(Item {
+                    kind: ItemKind.Newline
+                    text: "\n"
+                    width: 0
+                    space: false
+                    cjk: false
+                    noStart: false
+                    noEnd: false
+                })
+                br = text.breaker()
+            } else {
+                let b = br.step(c)
+                br = b.next
+                if b.boundary {
+                    items = flushCell(items, pending, o)
+                    pending = text.StringBuilder.new()
+                }
+                pending.push(text.fromChar(c))
+            }
+        } else {
+            if before is Plain {
+                items = flushCell(items, pending, o)
+                pending = text.StringBuilder.new()
+            }
+            seq.push(text.fromChar(c))
+            if state is Plain {
+                items.push(escItem(seq.freeze() || ""))
+                seq = text.StringBuilder.new()
+            }
+        }
+    }
+    items = flushCell(items, pending, o)
+    if !seq.isEmpty() {
+        items.push(escItem(seq.freeze() || ""))
+    }
+    items
+}
+
+pure fn canBreak(prev: &Item, cur: &Item) -> Bool {
+    if cur.space || cur.noStart {
+        return false
+    }
+    if prev.space {
+        return true
+    }
+    (prev.cjk || cur.cjk) && !prev.noEnd
+}
+
+pure fn prefixWidth(want: Int, width: Int) -> Int {
+    let most = width - 1
+    if want > most {
+        return most
+    }
+    if want < 0 {
+        return 0
+    }
+    want
+}
+
+pure fn layout(items: &Array[Item], o: &WrapOpts) -> Array[Line] {
+    let n = items.len()
+    let word = o.mode is Word
+    let mut lines = Array.empty[Line]()
+    let mut start: usize = 0
+    let mut para = true
+    let mut done = false
+    for !done {
+        let pw = prefixWidth(if para {
+            o.indent
+        } else {
+            o.hangIndent
+        }, o.width)
+        let trimLead = !para && o.trim
+        let mut w = pw
+        let mut i = start
+        let mut hasCell = false
+        let mut any = false
+        let mut prevSpace = false
+        let mut prevCjk = false
+        let mut prevNoEnd = false
+        let mut oppAt: usize = 0
+        let mut haveOpp = false
+        let mut end = n
+        let mut next = n
+        let mut softEnd = false
+        let mut fin = false
+        let mut last = true
+        for !fin && i < n {
+            let it = &items[i]
+            if it.kind is Newline {
+                end = i
+                next = i + 1
+                last = false
+                fin = true
+            } else if !(it.kind is Cell) {
+                any = true
+                i = i + 1
+            } else if trimLead && !hasCell && it.space {
+                i = i + 1
+            } else {
+                let prev = Item {
+                    kind: ItemKind.Cell
+                    text: ""
+                    width: 0
+                    space: prevSpace
+                    cjk: prevCjk
+                    noStart: false
+                    noEnd: prevNoEnd
+                }
+                if word && hasCell && canBreak(&prev, it) {
+                    oppAt = i
+                    haveOpp = true
+                }
+                let hang = word && it.space
+                if !hang && w + it.width > o.width && (haveOpp || o.breakLongWords || !word) {
+                    if haveOpp {
+                        end = oppAt
+                        next = oppAt
+                    } else if hasCell {
+                        end = i
+                        next = i
+                    } else {
+                        end = i + 1
+                        next = i + 1
+                    }
+                    softEnd = true
+                    last = false
+                    fin = true
+                } else {
+                    w = w + it.width
+                    hasCell = true
+                    any = true
+                    prevSpace = it.space
+                    prevCjk = it.cjk
+                    prevNoEnd = it.noEnd
+                    i = i + 1
+                }
+            }
+        }
+        if !(!para && !hasCell && !any && !softEnd) {
+            lines.push(Line {
+                start: start
+                end: end
+                softStart: !para
+                softEnd: softEnd
+                pad: if hasCell {
+                    pw
+                } else {
+                    0
+                }
+            })
+        }
+        para = !softEnd
+        start = next
+        done = last
+    }
+    lines
+}
+
+/// Splits s into lines of at most width cells. "\n" is a hard break. When an
+/// SGR style is active at a break the line ends with ESC[0m and the next line
+/// starts by repeating the active sequences. With width <= 0 it only splits at "\n".
+pub pure fn wrap(s: &String, o: &WrapOpts) -> Array[String] {
+    if o.width <= 0 {
+        return s.split("\n")
+    }
+    let items = parseItems(s, &o.widthOpts)
+    let lines = layout(&items, o)
+    let mut out = Array.empty[String]()
+    let mut active = Array.empty[String]()
+    for ln in &lines {
+        let mut sb = text.StringBuilder.new()
+        sb.push(" ".repeat(ln.pad.toUsize() || 0))
+        for a in &active {
+            sb.push(a.clone())
+        }
+        let mut tail = ln.end
+        for tail > ln.start && tailIsSpace(&items[tail - 1]) {
+            tail = tail - 1
+        }
+        let mut seenText = false
+        let mut i = ln.start
+        for i < ln.end {
+            let it = &items[i]
+            if it.kind is Cell {
+                let drop = o.trim && it.space && ((ln.softStart && !seenText) || (ln.softEnd && i >= tail))
+                if !it.space {
+                    seenText = true
+                }
+                if !drop {
+                    sb.push(it.text.clone())
+                }
+            } else {
+                if it.kind is Sgr {
+                    if it.text == "\u{1b}[m" || it.text == "\u{1b}[0m" {
+                        active.clear()
+                    } else {
+                        active.push(it.text.clone())
+                    }
+                }
+                sb.push(it.text.clone())
+            }
+            i = i + 1
+        }
+        if !active.isEmpty() {
+            sb.push("\u{1b}[0m")
+        }
+        out.push(sb.freeze() || "")
+    }
+    out
+}
+
+pure fn tailIsSpace(it: &Item) -> Bool {
+    !(it.kind is Cell) || it.space
+}
+
+/// The number of lines wrap returns for the same arguments.
+pub pure fn wrapCount(s: &String, o: &WrapOpts) -> Int {
+    if o.width <= 0 {
+        return s.split("\n").len().toInt() || 0
+    }
+    let items = parseItems(s, &o.widthOpts)
+    layout(&items, o).len().toInt() || 0
+}

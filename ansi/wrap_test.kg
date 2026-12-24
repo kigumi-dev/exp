@@ -1,0 +1,158 @@
+import test from std/test
+
+const bold: String = "\u{1b}[1m"
+
+pure fn joined(s: String, o: &WrapOpts) -> String {
+    wrap(&s, o).join("|")
+}
+
+fn check(s: String, o: &WrapOpts, want: String) -> Void! {
+    test.expectEq(joined(s, o), want)?
+    test.expectEq(wrapCount(&s, o), wrap(&s, o).len().toInt() || 0)?
+}
+
+test "plain words wrap at spaces" {
+    check("the quick brown fox", &wrapOpts(10), "the quick|brown fox")?
+    check("the quick brown fox", &wrapOpts(9), "the quick|brown fox")?
+    check("the quick brown fox", &wrapOpts(20), "the quick brown fox")?
+    check("", &wrapOpts(5), "")?
+}
+
+test "spaces at a break are trimmed or kept" {
+    check("aa  bb", &wrapOpts(2), "aa|bb")?
+    let mut o = wrapOpts(2)
+    o.trim = false
+    check("aa  bb", &o, "aa  |bb")?
+}
+
+test "a long word splits at grapheme boundaries or overflows" {
+    check("abcdefgh", &wrapOpts(3), "abc|def|gh")?
+    check("ab abcdefgh", &wrapOpts(3), "ab|abc|def|gh")?
+    let mut o = wrapOpts(3)
+    o.breakLongWords = false
+    check("abcdefgh ij", &o, "abcdefgh|ij")?
+}
+
+test "grapheme mode cuts at the width" {
+    let mut o = wrapOpts(4)
+    o.mode = BreakMode.Grapheme
+    check("ab cd ef", &o, "ab c|d ef")?
+    check("abcdefg", &o, "abcd|efg")?
+}
+
+test "cjk breaks between characters" {
+    check("あいうえお", &wrapOpts(4), "あい|うえ|お")?
+    check("あいうえお", &wrapOpts(5), "あい|うえ|お")?
+    check("abあい", &wrapOpts(4), "abあ|い")?
+}
+
+test "kinsoku keeps closing marks off the line start" {
+    check("あい。うえ", &wrapOpts(4), "あ|い。|うえ")?
+    check("あい。うえ", &wrapOpts(6), "あい。|うえ")?
+    check("あい、ー", &wrapOpts(4), "あ|い、|ー")?
+}
+
+test "kinsoku keeps opening marks off the line end" {
+    check("あい「うえ", &wrapOpts(4), "あい|「う|え")?
+    check("あい「うえ", &wrapOpts(6), "あい|「うえ")?
+}
+
+test "small kana may start a line" {
+    check("あいゃう", &wrapOpts(4), "あい|ゃう")?
+}
+
+test "sgr is closed at a break and reopened" {
+    let s = "${red}ab cd${off}"
+    check(s, &wrapOpts(2), "${red}ab${off}|${red}cd${off}")?
+    check("${red}ab${off} cd", &wrapOpts(2), "${red}ab${off}|cd")?
+    check("${red}${bold}ab cd${off}", &wrapOpts(2), "${red}${bold}ab${off}|${red}${bold}cd${off}")?
+    check("${red}ab${off}", &wrapOpts(5), "${red}ab${off}")?
+}
+
+test "sgr state survives a hard break" {
+    check("${red}ab\ncd${off}", &wrapOpts(5), "${red}ab${off}|${red}cd${off}")?
+}
+
+test "other escapes stay where they are" {
+    let link = "\u{1b}]8;;http://x\u{7}"
+    check("${link}ab cd", &wrapOpts(2), "${link}ab|cd")?
+}
+
+test "escapes take no width" {
+    check("${red}abc${off}", &wrapOpts(3), "${red}abc${off}")?
+    check("${red}abcd${off}", &wrapOpts(3), "${red}abc${off}|${red}d${off}")?
+}
+
+test "indent and hangIndent count toward the width" {
+    let mut o = wrapOpts(8)
+    o.indent = 2
+    o.hangIndent = 4
+    check("aaa bbb ccc ddd", &o, "  aaa|    bbb|    ccc|    ddd")?
+}
+
+test "indent applies to each paragraph" {
+    let mut o = wrapOpts(6)
+    o.indent = 2
+    o.hangIndent = 1
+    check("ab\ncd", &o, "  ab|  cd")?
+}
+
+test "hard newlines always break" {
+    check("ab\ncd", &wrapOpts(10), "ab|cd")?
+    check("ab\n\ncd", &wrapOpts(10), "ab||cd")?
+    check("ab\n", &wrapOpts(10), "ab|")?
+    check("aaa bbb\ncc", &wrapOpts(3), "aaa|bbb|cc")?
+}
+
+test "width 1 puts one cell on each line" {
+    check("abc", &wrapOpts(1), "a|b|c")?
+    check("あい", &wrapOpts(1), "あ|い")?
+    check("a b", &wrapOpts(1), "a|b")?
+}
+
+test "a cluster wider than the width goes alone" {
+    check("aあb", &wrapOpts(1), "a|あ|b")?
+    check("あ", &wrapOpts(1), "あ")?
+}
+
+test "width zero only splits at newlines" {
+    check("ab cd\nef", &wrapOpts(0), "ab cd|ef")?
+    check("ab", &wrapOpts(-3), "ab")?
+}
+
+test "wide ambiguous widths apply to wrapping" {
+    let mut o = wrapOpts(4)
+    o.widthOpts = WidthOpts { ambiguous: Ambiguous.Wide }
+    check("±±±", &o, "±±|±")?
+    check("±±±", &wrapOpts(4), "±±±")?
+}
+
+test "wrapCount equals the wrap length on every case" {
+    let cases = ["a b c d e f", "あいう。えお「か", "${red}x y z${off} w", "", "\n\n", "long-word-without-spaces", "a   b    c"]
+    let mut w = 1
+    for w < 9 {
+        for s in &cases {
+            let o = wrapOpts(w)
+            test.expectEq(wrapCount(s, &o), wrap(s, &o).len().toInt() || 0)?
+            let mut g = wrapOpts(w)
+            g.mode = BreakMode.Grapheme
+            test.expectEq(wrapCount(s, &g), wrap(s, &g).len().toInt() || 0)?
+            let mut f = wrapOpts(w)
+            f.breakLongWords = false
+            f.trim = false
+            test.expectEq(wrapCount(s, &f), wrap(s, &f).len().toInt() || 0)?
+        }
+        w = w + 1
+    }
+}
+
+test "no wrapped line exceeds the width when long words split" {
+    let s = "あいう。えお「かabc defghi ${red}jkl${off}"
+    let mut w = 2
+    for w < 9 {
+        for ln in &wrap(&s, &wrapOpts(w)) {
+            test.expectEq(textWidth(ln) <= w, true)?
+        }
+        w = w + 1
+    }
+}
