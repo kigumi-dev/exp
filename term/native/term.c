@@ -1,8 +1,10 @@
 // The saved termios lives in static storage so an atexit hook and signal
 // handlers can restore it without entering the refcounted Kigumi runtime.
 // It is captured on the first enter and kept across cooked/raw re-entry until
-// kg_term_close. One raw-mode session at a time; not thread-safe.
+// kg_term_close, along with the input and output descriptors it was entered on.
+// One raw-mode session at a time; not thread-safe.
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +23,8 @@ enum {
 };
 
 static struct termios kg_saved;
+static volatile sig_atomic_t kg_in_fd = STDIN_FILENO;
+static volatile sig_atomic_t kg_out_fd = STDOUT_FILENO;
 static volatile sig_atomic_t kg_armed;
 static int kg_have_saved;
 static int kg_hooked;
@@ -33,9 +37,9 @@ static const int kg_fatal[] = {
 
 static void kg_restore(void) {
     if (kg_armed) {
-        ssize_t ignored = write(STDOUT_FILENO, kg_ui_restore, sizeof kg_ui_restore - 1);
+        ssize_t ignored = write(kg_out_fd, kg_ui_restore, sizeof kg_ui_restore - 1);
         (void)ignored;
-        tcsetattr(STDIN_FILENO, TCSANOW, &kg_saved);
+        tcsetattr(kg_in_fd, TCSANOW, &kg_saved);
     }
 }
 
@@ -66,20 +70,22 @@ static void kg_hook(void) {
     }
 }
 
-int kg_term_enter(void) {
-    if (!isatty(STDIN_FILENO)) return KG_TERM_STDIN_NOT_TTY;
-    if (!isatty(STDOUT_FILENO)) return KG_TERM_STDOUT_NOT_TTY;
+int kg_term_enter_on(int in_fd, int out_fd) {
+    if (!isatty(in_fd)) return KG_TERM_STDIN_NOT_TTY;
+    if (!isatty(out_fd)) return KG_TERM_STDOUT_NOT_TTY;
     if (kg_armed) return KG_TERM_BUSY;
     if (!kg_have_saved) {
-        if (tcgetattr(STDIN_FILENO, &kg_saved) != 0) return KG_TERM_GETATTR;
+        if (tcgetattr(in_fd, &kg_saved) != 0) return KG_TERM_GETATTR;
         kg_have_saved = 1;
     }
 
     struct termios raw = kg_saved;
     cfmakeraw(&raw);
+    kg_in_fd = in_fd;
+    kg_out_fd = out_fd;
     kg_hook();
     kg_armed = 1;
-    if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) != 0) {
+    if (tcsetattr(in_fd, TCSANOW, &raw) != 0) {
         int e = errno;
         kg_armed = 0;
         errno = e;
@@ -87,17 +93,21 @@ int kg_term_enter(void) {
     }
     // tcsetattr reports success when it applied only some of the changes.
     struct termios got;
-    if (tcgetattr(STDIN_FILENO, &got) != 0 || got.c_lflag != raw.c_lflag) {
-        tcsetattr(STDIN_FILENO, TCSANOW, &kg_saved);
+    if (tcgetattr(in_fd, &got) != 0 || got.c_lflag != raw.c_lflag) {
+        tcsetattr(in_fd, TCSANOW, &kg_saved);
         kg_armed = 0;
         return KG_TERM_NOT_APPLIED;
     }
     return KG_TERM_OK;
 }
 
+int kg_term_enter(void) {
+    return kg_term_enter_on(STDIN_FILENO, STDOUT_FILENO);
+}
+
 int kg_term_leave(void) {
     if (!kg_armed) return 0;
-    int rc = tcsetattr(STDIN_FILENO, TCSANOW, &kg_saved);
+    int rc = tcsetattr(kg_in_fd, TCSANOW, &kg_saved);
     kg_armed = 0;
     return rc;
 }
@@ -110,4 +120,9 @@ int kg_term_close(void) {
 
 int kg_term_winsize(int fd, void* ws) {
     return ioctl(fd, TIOCGWINSZ, ws);
+}
+
+// open(2) flag values differ between platforms, so the flags stay in C.
+int kg_term_open_tty(void) {
+    return open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
 }

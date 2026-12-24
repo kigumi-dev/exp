@@ -1,0 +1,18 @@
+extern(C) {
+    fn read(fd: i32, buf: *mut u8, n: usize) -> Int
+    fn write(fd: i32, buf: *const u8, n: usize) -> Int
+}
+
+/// read(2) into buf.
+pub unsafe fn readFd(fd: i32, buf: *mut u8, n: usize) -> Int {
+    unsafe {
+        read(fd, buf, n)
+    }
+}
+
+/// write(2) from buf.
+pub unsafe fn writeFd(fd: i32, buf: *const u8, n: usize) -> Int {
+    unsafe {
+        write(fd, buf, n)
+    }
+}

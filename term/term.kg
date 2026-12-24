@@ -2,6 +2,7 @@ import ffi from std/ffi
 import io from std/io
 import os from std/os
 import time from std/time
+import sys from github.com/kigumi-dev/exp/term/sys
 
 /// The terminal's size in character cells.
 pub type Size = {
@@ -29,10 +30,29 @@ type WinSize layout(C) = {
 extern(C) {
     fn isatty(fd: i32) -> i32
     fn kg_term_enter() -> i32
+    fn kg_term_enter_on(inFd: i32, outFd: i32) -> i32
+    fn kg_term_open_tty() -> i32
     fn kg_term_leave() -> i32
     fn kg_term_close() -> i32
     fn kg_term_winsize(fd: i32, ws: *mut WinSize) -> i32
+    fn poll(fds: *mut PollFd, count: u64, timeoutMs: i32) -> i32
+    fn close(fd: i32) -> i32
+    fn getenv(name: *const u8) -> *const u8
 }
+
+/// `struct pollfd`.
+type PollFd layout(C) = {
+    mut fd i32
+    mut events i16
+    mut revents i16
+}
+
+const pollIn: i16 = 1
+const pollOut: i16 = 4
+const pollFailed: i16 = 8 | 16 | 32
+const eintr: i32 = 4
+const eagain: i32 = 11
+const readChunk: usize = 4096
 
 const stdinFd: i32 = 0
 const stdoutFd: i32 = 1
@@ -193,4 +213,259 @@ pub fn write(host: os.Host, s: String) -> Void! {
 /// the wait timed out.
 pub fn read(host: os.Host, timeoutMs: Int) -> Bytes! {
     host.stdin().readSome(time.Duration.millis(timeoutMs))
+}
+
+/// Where a `Device` reads keys from.
+pub type InputFrom =
+    | AutoInput
+    | StdinInput
+    | TtyInput
+
+/// Where a `Device` draws.
+pub type OutputTo =
+    | StdoutOutput
+    | StderrOutput
+    | TtyOutput
+
+/// A raw-mode terminal with its own input and output descriptors, which may be
+/// `/dev/tty` so that redirected stdin or stdout does not matter.
+///
+/// Dropping the handle restores the saved settings and closes `/dev/tty` if it
+/// was opened here. It shares the native hook and the one-at-a-time rule with
+/// `Terminal`.
+pub type Device = resource {
+    inFd i32
+    outFd i32
+    ttyFd i32
+}
+
+fn deviceFailure(text: String) -> Failure {
+    Failure { text: text }
+}
+
+fn closeFd(fd: i32) {
+    if fd >= 0 {
+        _ = unsafe {
+            close(fd)
+        }
+    }
+}
+
+fn isTty(fd: i32) -> Bool {
+    unsafe {
+        isatty(fd) == 1
+    }
+}
+
+/// Opens the terminal, with input and output chosen as given, and puts the
+/// input into raw mode. Fails when either side is not a terminal, when a handle
+/// is already open, or when the terminal does not accept raw mode.
+pub fn openDevice(input: InputFrom, output: OutputTo) -> Device! {
+    let needTty = match input {
+        AutoInput -> !isTty(stdinFd)
+        StdinInput -> false
+        TtyInput -> true
+    } || match output {
+        TtyOutput -> true
+        _ -> false
+    }
+    let ttyFd = if needTty {
+        let fd = unsafe {
+            kg_term_open_tty()
+        }
+        if fd < 0 {
+            fail deviceFailure("cannot open /dev/tty: ${ffi.lastError().message()}")
+        }
+        fd
+    } else {
+        -1
+    }
+    let inFd = match input {
+        AutoInput -> if ttyFd >= 0 && !isTty(stdinFd) {
+            ttyFd
+        } else {
+            stdinFd
+        }
+        StdinInput -> stdinFd
+        TtyInput -> ttyFd
+    }
+    let outFd = match output {
+        StdoutOutput -> stdoutFd
+        StderrOutput -> 2
+        TtyOutput -> ttyFd
+    }
+    if !isTty(inFd) {
+        closeFd(ttyFd)
+        fail deviceFailure("the input is not a terminal")
+    }
+    if !isTty(outFd) {
+        closeFd(ttyFd)
+        fail deviceFailure("the output is not a terminal (fd ${outFd}), so a full-screen UI cannot draw there")
+    }
+    let code = unsafe {
+        kg_term_enter_on(inFd, outFd)
+    }
+    if code != enterOk {
+        let cause = ffi.lastError().message()
+        closeFd(ttyFd)
+        fail enterFailure(code, cause)
+    }
+    Device {
+        inFd: inFd
+        outFd: outFd
+        ttyFd: ttyFd
+    }
+}
+
+/// Waits up to timeoutMs for input and returns whatever arrived; empty when
+/// the wait timed out or was interrupted.
+pub fn Device.read(self, timeoutMs: Int) -> Bytes! {
+    let wait = if timeoutMs < 0 {
+        0
+    } else if timeoutMs > 1000000 {
+        1000000
+    } else {
+        timeoutMs
+    }
+    let cell = ffi.CValue.new[PollFd](PollFd {
+        fd: self.inFd
+        events: pollIn
+        revents: 0
+    })
+    let ready = unsafe {
+        poll(cell.ptr(), 1, wait.toI32() || 0)
+    }
+    if ready < 0 {
+        if ffi.errno() == eintr {
+            return Bytes.zeros(0)
+        }
+        fail deviceFailure("poll failed: ${ffi.lastError().message()}")
+    }
+    if ready == 0 {
+        return Bytes.zeros(0)
+    }
+    let revents = cell.get().revents
+    if (revents & pollIn) == 0 && (revents & pollFailed) != 0 {
+        fail deviceFailure("the terminal was closed")
+    }
+    let mut buf = ByteBuffer.tryNew(readChunk) || fail deviceFailure("out of memory")
+    let n = unsafe {
+        sys.readFd(self.inFd, ffi.byteBufferPtr(&mut buf), readChunk)
+    }
+    if n < 0 {
+        if ffi.errno() == eintr || ffi.errno() == eagain {
+            return Bytes.zeros(0)
+        }
+        fail deviceFailure("reading the terminal failed: ${ffi.lastError().message()}")
+    }
+    buf.freeze().slice(0, n.toUsize() || 0) || Bytes.zeros(0)
+}
+
+/// Writes text to the output with no newline and no buffering.
+/// Loops on a short write.
+pub fn Device.write(self, s: String) -> Void! {
+    let data = s.toBytes()
+    let total = data.len()
+    let mut done: usize = 0
+    for done < total {
+        let n = unsafe {
+            let at = ffi.offset(ffi.bytesPtr(&data), done.toInt() || 0)
+            sys.writeFd(self.outFd, at, total - done)
+        }
+        if n >= 0 {
+            done += n.toUsize() || 0
+        } else if ffi.errno() == eagain {
+            let cell = ffi.CValue.new[PollFd](PollFd {
+                fd: self.outFd
+                events: pollOut
+                revents: 0
+            })
+            _ = unsafe {
+                poll(cell.ptr(), 1, -1)
+            }
+        } else if ffi.errno() != eintr {
+            fail deviceFailure("writing to the terminal failed: ${ffi.lastError().message()}")
+        }
+    }
+}
+
+fn envCells(name: String, fallback: Int) -> Int {
+    let key = match ffi.CString.new(&name) {
+        Ok(k) -> k
+        Err(_) -> return fallback
+    }
+    let raw = unsafe {
+        getenv(key.ptr())
+    }
+    if ffi.isNull(raw) {
+        return fallback
+    }
+    let text = unsafe {
+        ffi.stringLossy(raw)
+    }
+    let parsed = text.parseInt() || fallback
+    if parsed > 0 {
+        parsed
+    } else {
+        fallback
+    }
+}
+
+fn deviceCells(fd: i32) -> Size! {
+    let cell = ffi.CValue.new[WinSize](WinSize {
+        row: 0
+        col: 0
+        xpix: 0
+        ypix: 0
+    })
+    let rc = unsafe {
+        kg_term_winsize(fd, cell.ptr())
+    }
+    if rc != 0 {
+        fail Failure { text: "reading the terminal size failed: ${ffi.lastError().message()}" }
+    }
+    let got = cell.get()
+    sizeFromCells(got.col.toInt(), got.row.toInt())
+}
+
+/// The size of the output terminal, else of the input, else COLUMNS and LINES,
+/// else 80x24.
+pub fn Device.size(self) -> Size! {
+    if isTty(self.outFd) {
+        if deviceCells(self.outFd) is Ok(s) {
+            return s
+        }
+    }
+    if deviceCells(self.inFd) is Ok(s) {
+        return s
+    }
+    Size {
+        cols: envCells("COLUMNS", 80)
+        rows: envCells("LINES", 24)
+    }
+}
+
+/// Leaves raw mode while keeping the handle, for handing the terminal to a
+/// child program. `raw()` takes it back.
+pub fn Device.cooked(self) -> Void! {
+    cooked()?
+}
+
+/// Puts the terminal back into raw mode after `cooked()`.
+pub fn Device.raw(self) -> Void! {
+    let code = unsafe {
+        kg_term_enter_on(self.inFd, self.outFd)
+    }
+    if code != enterOk && code != enterBusy {
+        fail enterFailure(code, ffi.lastError().message())
+    }
+}
+
+/// Restores the original terminal settings and closes `/dev/tty` if this
+/// handle opened it.
+pub fn Device.drop(move self) {
+    _ = unsafe {
+        kg_term_close()
+    }
+    closeFd(self.ttyFd)
 }
