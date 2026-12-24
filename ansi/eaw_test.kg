@@ -1,0 +1,67 @@
+import test from std/test
+
+test "ambiguous characters are narrow by default" {
+    test.expectEq(textWidth(&"±"), 1)?
+    test.expectEq(textWidth(&"─"), 1)?
+    test.expectEq(textWidth(&"±─"), 2)?
+}
+
+test "isAmbiguous follows East_Asian_Width A" {
+    test.expectEq(isAmbiguous('±'), true)?
+    test.expectEq(isAmbiguous('\u{2500}'), true)?
+    test.expectEq(isAmbiguous('\u{e000}'), true)?
+    test.expectEq(isAmbiguous('\u{10fffd}'), true)?
+    test.expectEq(isAmbiguous('a'), false)?
+    test.expectEq(isAmbiguous('あ'), false)?
+    test.expectEq(isAmbiguous('\u{ff21}'), false)?
+    test.expectEq(isAmbiguous('\u{a0}'), false)?
+}
+
+test "wide counts ambiguous clusters as two cells" {
+    let o = WidthOpts { ambiguous: Ambiguous.Wide }
+    test.expectEq(textWidthWith(&"±", &o), 2)?
+    test.expectEq(textWidthWith(&"─", &o), 2)?
+    test.expectEq(textWidthWith(&"a±─b", &o), 6)?
+    test.expectEq(clusterWidthWith(&"±", &o), 2)?
+}
+
+test "wide leaves ascii and wide characters alone" {
+    let o = WidthOpts { ambiguous: Ambiguous.Wide }
+    test.expectEq(textWidthWith(&"abc", &o), 3)?
+    test.expectEq(textWidthWith(&"\u{ff21}", &o), 2)?
+    test.expectEq(textWidthWith(&"あい", &o), 4)?
+    test.expectEq(textWidthWith(&"", &o), 0)?
+}
+
+test "wide skips clusters with an emoji presentation change" {
+    let o = WidthOpts { ambiguous: Ambiguous.Wide }
+    test.expectEq(clusterWidthWith(&"\u{2194}\u{fe0e}", &o), 1)?
+    test.expectEq(clusterWidthWith(&"\u{a9}\u{fe0f}", &o), clusterWidthWith(&"\u{a9}\u{fe0f}", &widthOpts()))?
+}
+
+test "wide ignores escapes" {
+    let o = WidthOpts { ambiguous: Ambiguous.Wide }
+    test.expectEq(textWidthWith(&"${red}±${off}", &o), 2)?
+}
+
+test "narrow options match the plain functions" {
+    let o = widthOpts()
+    test.expectEq(textWidthWith(&"a±あ", &o), textWidth(&"a±あ"))?
+    test.expectEq(truncateWith(&"a±あb", 3, &o), truncate(&"a±あb", 3))?
+}
+
+test "truncateWith clips by wide ambiguous width" {
+    let o = WidthOpts { ambiguous: Ambiguous.Wide }
+    test.expectEq(truncateWith(&"±±±", 4, &o), "±±")?
+    test.expectEq(truncateWith(&"±±±", 5, &o), "±±")?
+    test.expectEq(truncateWith(&"±±±", 3, &widthOpts()), "±±±")?
+}
+
+test "pad and center with wide ambiguous" {
+    let o = WidthOpts { ambiguous: Ambiguous.Wide }
+    test.expectEq(padRightWith(&"±", 4, &o), "±  ")?
+    test.expectEq(padLeftWith(&"±", 4, &o), "  ±")?
+    test.expectEq(centerWith(&"±", 4, &o), " ± ")?
+    test.expectEq(padRight(&"±", 4), "±   ")?
+    test.expectEq(textWidthWith(&padRightWith(&"─────", 5, &o), &o), 5)?
+}

@@ -117,6 +117,12 @@ pure fn escape(p: Int) -> Scan {
 /// boundaries. Escapes past the clip are kept, so a style the input closes is
 /// still closed.
 pub pure fn truncate(s: &String, max: Int) -> String {
+    let o = widthOpts()
+    truncateWith(s, max, &o)
+}
+
+/// truncate with the width options o.
+pub pure fn truncateWith(s: &String, max: Int, o: &WidthOpts) -> String {
     if max <= 0 {
         return ""
     }
@@ -146,7 +152,7 @@ pub pure fn truncate(s: &String, max: Int) -> String {
                 br = b.next
                 if b.boundary && !pendText.isEmpty() {
                     let done = pendText.freeze() || ""
-                    let width = text.clusterWidth(done)
+                    let width = clusterWidthWith(&done, o)
                     if used + width > max {
                         stop = true
                         out.push(pendEsc.freeze() || "")
@@ -180,7 +186,7 @@ pub pure fn truncate(s: &String, max: Int) -> String {
     }
     if !stop {
         let done = pendText.freeze() || ""
-        if used + text.clusterWidth(done) <= max {
+        if used + clusterWidthWith(&done, o) <= max {
             out.push(pend.freeze() || "")
         } else {
             out.push(pendEsc.freeze() || "")
@@ -191,6 +197,12 @@ pub pure fn truncate(s: &String, max: Int) -> String {
 
 /// Clips to width and pads with spaces on the right.
 pub pure fn padRight(s: &String, to: Int) -> String {
+    let o = widthOpts()
+    padRightWith(s, to, &o)
+}
+
+/// padRight with the width options o.
+pub pure fn padRightWith(s: &String, to: Int, o: &WidthOpts) -> String {
     if to <= 0 {
         return ""
     }
@@ -200,8 +212,8 @@ pub pure fn padRight(s: &String, to: Int) -> String {
         }
         return s.concat(" ".repeat((to - w).toUsize() || 0))
     }
-    let cut = truncate(s, to)
-    let gap = to - textWidth(&cut)
+    let cut = truncateWith(s, to, o)
+    let gap = to - textWidthWith(&cut, o)
     if gap <= 0 {
         return cut
     }
@@ -210,8 +222,14 @@ pub pure fn padRight(s: &String, to: Int) -> String {
 
 /// Clips to width and pads on the left.
 pub pure fn padLeft(s: &String, to: Int) -> String {
-    let cut = truncate(s, to)
-    let gap = to - textWidth(&cut)
+    let o = widthOpts()
+    padLeftWith(s, to, &o)
+}
+
+/// padLeft with the width options o.
+pub pure fn padLeftWith(s: &String, to: Int, o: &WidthOpts) -> String {
+    let cut = truncateWith(s, to, o)
+    let gap = to - textWidthWith(&cut, o)
     if gap <= 0 {
         return cut
     }
@@ -220,8 +238,14 @@ pub pure fn padLeft(s: &String, to: Int) -> String {
 
 /// Centres within the width; an odd gap leaves the extra cell on the right.
 pub pure fn center(s: &String, to: Int) -> String {
-    let cut = truncate(s, to)
-    let gap = to - textWidth(&cut)
+    let o = widthOpts()
+    centerWith(s, to, &o)
+}
+
+/// center with the width options o.
+pub pure fn centerWith(s: &String, to: Int, o: &WidthOpts) -> String {
+    let cut = truncateWith(s, to, o)
+    let gap = to - textWidthWith(&cut, o)
     if gap <= 0 {
         return cut
     }

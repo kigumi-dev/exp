@@ -1,0 +1,89 @@
+import text from std/text
+
+/// How East_Asian_Width=A (ambiguous) characters are measured.
+pub type Ambiguous =
+    | Narrow
+    | Wide
+
+/// Options for width measurement.
+pub type WidthOpts = {
+    pub mut ambiguous Ambiguous
+}
+
+/// The default options: ambiguous characters are one cell.
+pub pure fn widthOpts() -> WidthOpts {
+    WidthOpts { ambiguous: Ambiguous.Narrow }
+}
+
+/// Whether c has East_Asian_Width=A in UCD 18.0.0.
+pub pure fn isAmbiguous(c: Char) -> Bool {
+    let p = c.toInt()
+    let mut lo: usize = 0
+    let mut hi: usize = ambiguousRanges.len() / 12
+    for lo < hi {
+        let mid = (lo + hi) / 2
+        if p < hexAt(mid * 12) {
+            hi = mid
+        } else if p > hexAt(mid * 12 + 6) {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// The six hex digits of ambiguousRanges at byte offset at.
+pure fn hexAt(at: usize) -> Int {
+    let mut v = 0
+    let mut k: usize = 0
+    for k < 6 {
+        let b = ambiguousRanges[at + k].toInt()
+        let d = if b >= 0x61 {
+            b - 0x57
+        } else {
+            b - 0x30
+        }
+        v = v * 16 + d
+        k = k + 1
+    }
+    v
+}
+
+/// Cells one grapheme cluster occupies. Under Wide, a cluster of std width 1
+/// counts 2 when its first scalar is ambiguous and it has none of U+FE0E, U+FE0F, U+200D, U+20E3.
+pub pure fn clusterWidthWith(cluster: &String, o: &WidthOpts) -> Int {
+    let w = text.clusterWidth(cluster.clone())
+    if !(o.ambiguous is Wide) || w != 1 {
+        return w
+    }
+    let mut first = true
+    for c in cluster.chars() {
+        let p = c.toInt()
+        if first {
+            if !isAmbiguous(c) {
+                return w
+            }
+            first = false
+        }
+        if p == 0xfe0e || p == 0xfe0f || p == 0x200d || p == 0x20e3 {
+            return w
+        }
+    }
+    2
+}
+
+/// textWidth with the width options o.
+pub pure fn textWidthWith(s: &String, o: &WidthOpts) -> Int {
+    if asciiWidth(s) is Some(w) {
+        return w
+    }
+    if !(o.ambiguous is Wide) {
+        return text.stringWidth(visible(s))
+    }
+    let mut total = 0
+    for g in text.graphemes(visible(s)) {
+        total = total + clusterWidthWith(&g, o)
+    }
+    total
+}
